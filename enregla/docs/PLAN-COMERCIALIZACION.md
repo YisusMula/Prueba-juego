@@ -110,6 +110,8 @@ Es lo que el cliente enseña. Hoy obtiene un 5,5.
 
 ### 2C. Funcionar sin conexión (5–8 días)
 
+> **Estado: hecho el 28 de noviembre de 2026** (pendiente de evaluación independiente): cola local en la tablet y en la web (IndexedDB, orden FIFO, sin duplicados, ligada al usuario y al local), hora observada calculada por la base de datos (migración 0014) con ventana de 24 h configurable por el propietario del servicio, marcas «anotado sin conexión», «fuera de plazo» y «reloj del dispositivo desajustado» en la app, el PDF (con recuento en el resumen) y el CSV, PIN de la tablet verificado por el servidor al sincronizar (si falla, registro sin firma y alerta en Hoy), enfriamientos iniciados y cerrados sin conexión, y app y tablet que abren sin conexión (service worker sin caché de `/api`). Ver API §27 y OPERACIONES §13–14. No probado aún en una tablet real ni con IndexedDB de Safari/iPad.
+
 Cámaras y sótanos sin wifi son habituales, y dos competidores lo anuncian.
 
 - Cola local en el modo cocina y en la web: el registro se guarda en el dispositivo y se envía al volver la conexión. El servidor ya admite reintentos sin duplicar (`Idempotency-Key`).

@@ -5,6 +5,9 @@ import { createQueryClient, routes } from '@/routes';
 import { DemoBar } from './DemoBar';
 import { startPath } from './actions';
 import { resetDb } from './server/store';
+import { offlineDb } from '@/lib/offlineDb';
+import { forgetQueueInstances } from '@/lib/offlineQueue';
+import { setSimulatedOffline } from './offline';
 import { demoStorage } from './storage';
 
 /**
@@ -83,6 +86,13 @@ export function DemoApp() {
           env.router.dispose();
           resetDb();
           demoStorage.clear();
+          // 2C: la cola y las copias sin conexión del dispositivo también vuelven a cero.
+          void offlineDb().then(async (kv) => {
+            await kv.clear('queue');
+            await kv.clear('cache');
+          });
+          forgetQueueInstances();
+          setSimulatedOffline(false);
           setEnv(makeEnv());
         }}
       />

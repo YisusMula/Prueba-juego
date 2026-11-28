@@ -222,3 +222,10 @@ export function useToast(): ToastApi {
   if (!ctx) throw new Error('useToast fuera de ToastProvider');
   return ctx;
 }
+
+/** Como useToast, pero sin fallar fuera de ToastProvider (avisos que no son imprescindibles). */
+export function useOptionalToast(): ToastApi {
+  const ctx = useContext(ToastContext);
+  return ctx ?? NOOP_TOAST;
+}
+const NOOP_TOAST: ToastApi = { show: () => undefined };

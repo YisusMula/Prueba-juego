@@ -8,7 +8,7 @@ import { enforce } from '../../lib/rate-limit.js';
 import { toPage } from '../../lib/pagination.js';
 import type { DB } from '../../db/index.js';
 import { recordView } from '../views.js';
-import { createRecord } from './service.js';
+import { createRecord, parseOfflineMeta } from './service.js';
 import { idempotencyKey, withIdempotency } from './idempotency.js';
 
 export function amendedBySelect() {
@@ -71,6 +71,9 @@ export async function recordRoutes(app: FastifyInstance): Promise<void> {
     const ctx = requireWritable(req);
     const auth = requireUser(req);
     const body = parse(S.createRecordBody, req.body);
+    // 2C: registro enviado desde la cola sin conexión (hora del dispositivo). No entra en la huella de
+    // idempotencia: la hora de envío cambia en cada reintento.
+    const offline = parseOfflineMeta(req.body);
     const key = idempotencyKey(req);
     await limitCreate(auth.user.id, ctx.org.id);
     const { record, replayed } = await withIdempotency(db, { orgId: ctx.org.id, key, scope: 'records', payload: body }, (tx) =>
@@ -81,7 +84,7 @@ export async function recordRoutes(app: FastifyInstance): Promise<void> {
         body.type,
         body.data,
         undefined,
-        { now: app.deps.now() },
+        { now: app.deps.now(), offline },
       ),
     );
     if (replayed) reply.header('Idempotent-Replayed', 'true');
@@ -93,6 +96,7 @@ export async function recordRoutes(app: FastifyInstance): Promise<void> {
     const auth = requireUser(req);
     const id = idParam(req.params, 'recordId', 'Registro');
     const body = parse(S.amendmentBody, req.body);
+    const offline = parseOfflineMeta(req.body);
     const key = idempotencyKey(req);
     await limitCreate(auth.user.id, ctx.org.id);
     const { record, replayed } = await withIdempotency(db, { orgId: ctx.org.id, key, scope: `amendment:${id}`, payload: body }, (tx) =>
@@ -104,7 +108,7 @@ export async function recordRoutes(app: FastifyInstance): Promise<void> {
         null, // el tipo es el del registro original
         body.data,
         { originalId: id, reason: body.reason },
-        { now: app.deps.now() },
+        { now: app.deps.now(), offline },
       ),
     );
     if (replayed) reply.header('Idempotent-Replayed', 'true');

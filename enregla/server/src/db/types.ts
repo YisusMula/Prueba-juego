@@ -213,7 +213,23 @@ export interface RecordsTable {
   effective_at: ColumnType<Date, never, never>;
   /** Orden de inserción (migración 0006): desempata original → corrección con la misma fecha del hecho. */
   seq: ColumnType<number, never, never>;
+  /** 2C (0014): anotado en el dispositivo sin conexión y enviado después desde su cola. */
+  offline: Generated<boolean>;
+  /** Hora del dispositivo al anotarlo y al enviarlo (lo que dice su reloj). */
+  client_recorded_at: Date | null;
+  client_sent_at: Date | null;
+  /** Hora observada (corregido el desfase del reloj del dispositivo). La calcula la base de datos. */
+  observed_at: ColumnType<Date | null, never, never>;
+  /** created_at − client_sent_at, en segundos. La calcula la base de datos. */
+  clock_skew_seconds: ColumnType<number | null, never, never>;
+  /** 'ok' | 'late' (más antiguo que la ventana) | 'inconsistent' (anotado «después» de enviarlo). La calcula la base de datos. */
+  offline_status: ColumnType<OfflineStatus | null, never, never>;
+  /** Firma de la tablet no verificada al sincronizar (sin firmante). */
+  unverified_signature: UnverifiedSignature | null;
 }
+
+export type OfflineStatus = 'ok' | 'late' | 'inconsistent';
+export type UnverifiedSignature = 'invalid_pin' | 'locked' | 'inactive' | 'pin_required';
 
 export interface DishesTable {
   id: Generated<string>;

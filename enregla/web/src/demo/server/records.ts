@@ -304,6 +304,26 @@ export function resolveStaff(db: DemoState, orgId: string, staffId: string) {
   return st;
 }
 
+/** Ventana de una anotación sin conexión (en el servidor la fija el propietario; por defecto 24 h). */
+export const DEMO_OFFLINE_WINDOW_HOURS = S.OFFLINE_WINDOW_HOURS_DEFAULT;
+
+export type OfflineMeta = { recordedAt: number; sentAt: number };
+
+/** Campos de la cola sin conexión del cuerpo (null si no es un envío sin conexión). Como `parseOfflineMeta` del servidor. */
+export function parseOfflineMeta(body: unknown): OfflineMeta | null {
+  const m = parse(S.offlineMetaBody, body ?? {}, []);
+  if (m.offline !== true) return null;
+  return { recordedAt: Date.parse(m.clientRecordedAt!), sentAt: Date.parse(m.clientSentAt!) };
+}
+
+/** Lo que calcula el trigger records_offline_trg (0014): hora observada, desfase y estado. */
+export function offlineFields(now: number, meta: OfflineMeta): NonNullable<DRecord['offline']> {
+  const skew = now - meta.sentAt;
+  const obs = meta.recordedAt + skew;
+  const status = obs > now + 120_000 ? 'inconsistent' : obs < now - DEMO_OFFLINE_WINDOW_HOURS * 3_600_000 ? 'late' : 'ok';
+  return { recordedAt: meta.recordedAt, sentAt: meta.sentAt, observedAt: status === 'ok' ? Math.min(obs, now) : null, skewSeconds: Math.round(skew / 1000), status };
+}
+
 /** Crea un registro (o una enmienda). Los registros nunca se modifican ni se borran. */
 export function createRecord(
   db: DemoState,
@@ -313,7 +333,11 @@ export function createRecord(
   rawData: unknown,
   amendment?: { originalId: string; reason: string },
   now = Date.now(),
+  opts: { offline?: OfflineMeta | null; unverifiedSignature?: DRecord['unverifiedSignature'] } = {},
 ): DRecord {
+  if (amendment && opts.offline) throw validationError('offline', 'Las correcciones necesitan conexión: no se pueden enviar desde la cola sin conexión');
+  const off = !amendment && opts.offline ? offlineFields(now, opts.offline) : null;
+  const factAt = off?.observedAt ?? now;
   let original: DRecord | undefined;
   let type: RecordType;
   if (!amendment) {
@@ -325,12 +349,13 @@ export function createRecord(
     type = original.type;
     if (db.records.some((r) => r.amendsRecordId === original!.id)) throw conflict('Este registro ya tiene una enmienda: enmienda la versión más reciente');
   }
-  const prepared = prepare(db, org, type, rawData, localDate(new Date(now), org.timezone), now, original);
+  const prepared = prepare(db, org, type, rawData, localDate(new Date(factAt), org.timezone), factAt, original);
   const staffId = actor.staffId === undefined ? (original?.staffId ?? null) : actor.staffId;
   let staffName: string | null = null;
   if (staffId && original && staffId === original.staffId) staffName = original.staffName;
   else if (staffId) staffName = resolveStaff(db, org.id, staffId).name;
-  if (!staffId && !actor.userId) throw validationError('staffId', 'Indica quién realiza el registro');
+  const unverified = off ? (opts.unverifiedSignature ?? null) : null;
+  if (!staffId && !actor.userId && !unverified) throw validationError('staffId', 'Indica quién realiza el registro');
   const record: DRecord = {
     id: uuid(),
     orgId: org.id,
@@ -350,7 +375,9 @@ export function createRecord(
     alert: prepared.alert,
     createdAt: now,
     // Fecha del hecho: la del registro raíz de la cadena (lo hace un trigger en el servidor).
-    effectiveAt: original ? original.effectiveAt : now,
+    effectiveAt: original ? original.effectiveAt : (off?.observedAt ?? now),
+    offline: off,
+    unverifiedSignature: unverified,
   };
   db.records.push(record);
   return record;

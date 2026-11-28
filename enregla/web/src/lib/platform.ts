@@ -48,6 +48,11 @@ export type Platform = {
   /** Credenciales con las que se rellena el formulario de entrar. */
   loginPrefill: { email: string; password: string } | null;
   notes: Partial<Record<PlatformNoteId, ReactNode>>;
+  /**
+   * ¿Hay conexión? (2C). Por defecto `navigator.onLine` y los eventos online/offline; un entorno sin
+   * servidor puede simularlo (la demo tiene un interruptor «Simular sin conexión»).
+   */
+  online: { get: () => boolean; subscribe: (cb: () => void) => () => void };
 };
 
 const defaults: Platform = {
@@ -58,6 +63,17 @@ const defaults: Platform = {
   canPrint: true,
   loginPrefill: null,
   notes: {},
+  online: {
+    get: () => (typeof navigator === 'undefined' ? true : navigator.onLine),
+    subscribe: (cb) => {
+      window.addEventListener('online', cb);
+      window.addEventListener('offline', cb);
+      return () => {
+        window.removeEventListener('online', cb);
+        window.removeEventListener('offline', cb);
+      };
+    },
+  },
 };
 
 export const platform: Platform = { ...defaults };

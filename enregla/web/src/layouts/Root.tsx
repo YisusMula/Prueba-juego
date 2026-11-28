@@ -7,6 +7,7 @@ import { Icon } from '@/components/icons/Icon';
 import { useOnline } from '@/hooks/useOnline';
 import { storage } from '@/lib/storage';
 import { loginPath } from '@/lib/redirect';
+import { forgetWebUser, useOfflineDataTime } from '@/lib/offlineCache';
 import { buttonClasses } from '@/components/ui/Button';
 import { Logo } from '@/components/ui/Logo';
 import { SUPPORT_EMAIL } from '@/config/legal';
@@ -23,6 +24,9 @@ function SessionWatcher() {
   useEffect(() => {
     const onExpired = () => {
       storage.setSessionHint(false);
+      // 2C: fuera las copias para trabajar sin conexión; la cola de ese usuario se queda y espera a que
+      // vuelva a entrar ÉL (nunca se envía con la sesión de otra persona).
+      void forgetWebUser();
       if (!PRIVATE.test(pathname)) return;
       const next = pathname + search;
       qc.clear();
@@ -44,11 +48,22 @@ function SessionWatcher() {
 
 function OfflineBanner() {
   const online = useOnline();
-  if (online) return null;
+  const { pathname } = useLocation();
+  const dataTime = useOfflineDataTime();
+  // La tablet de cocina tiene su propio aviso, más grande.
+  if (online || /^\/cocina(\/|$)/.test(pathname)) return null;
+  const app = PRIVATE.test(pathname);
   return (
-    <div role="status" className="sticky top-[var(--app-top,0px)] z-50 flex items-center justify-center gap-2 bg-ink px-4 py-2 text-center text-sm font-semibold text-paper">
+    <div role="status" data-testid="offline-banner" className="sticky top-[var(--app-top,0px)] z-50 flex flex-wrap items-center justify-center gap-x-2 bg-ink px-4 py-2 text-center text-sm font-semibold text-paper">
       <Icon name="wifiOff" size={18} />
-      Sin conexión. Lo que veas puede no estar actualizado y no se podrá guardar nada hasta que vuelva internet.
+      {app
+        ? 'Sin conexión. Puedes seguir anotando registros: se guardan en este dispositivo y se envían solos al volver la conexión.'
+        : 'Sin conexión. Lo que veas puede no estar actualizado.'}
+      {app && dataTime ? (
+        <span className="font-normal">
+          Datos de las {new Date(dataTime).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })} del {new Date(dataTime).toLocaleDateString('es-ES', { day: 'numeric', month: 'numeric' })}.
+        </span>
+      ) : null}
     </div>
   );
 }

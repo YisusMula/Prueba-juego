@@ -1,5 +1,6 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, qs } from './client';
+import { setWebUser, webScope, withOfflineCopy } from '@/lib/offlineCache';
 import type {
   Account,
   AppRecord,
@@ -38,7 +39,13 @@ const base = (orgId: string) => `/api/orgs/${orgId}`;
 export function useAccount() {
   return useQuery({
     queryKey: keys.account,
-    queryFn: () => api.get<Account>('/api/account', { silentAuth: true }),
+    // 2C: sin conexión, la copia de la cuenta del usuario que tiene la sesión en este navegador.
+    queryFn: withOfflineCopy(webScope, 'account', async () => {
+      const a = await api.get<Account>('/api/account', { silentAuth: true });
+      await setWebUser(a.user.id);
+      return a;
+    }),
+    networkMode: 'offlineFirst',
     retry: false,
     staleTime: 60_000,
   });
@@ -48,7 +55,8 @@ export function useOrg(orgId: string, enabled = true) {
   return useQuery({
     enabled: enabled && !!orgId,
     queryKey: keys.org(orgId),
-    queryFn: () => api.get<{ organization: Organization }>(base(orgId)).then((r) => r.organization),
+    queryFn: withOfflineCopy(webScope, `org:${orgId}`, () => api.get<{ organization: Organization }>(base(orgId)).then((r) => r.organization)),
+    networkMode: 'offlineFirst',
     staleTime: 30_000,
   });
 }
@@ -62,7 +70,8 @@ export const TODAY_REFRESH = { staleTime: 0, refetchOnWindowFocus: 'always', ref
 export function useToday(orgId: string) {
   return useQuery({
     queryKey: keys.orgScoped(orgId, 'today'),
-    queryFn: () => api.get<TodayTasks>(`${base(orgId)}/tasks/today`),
+    queryFn: withOfflineCopy(webScope, `today:${orgId}`, () => api.get<TodayTasks>(`${base(orgId)}/tasks/today`)),
+    networkMode: 'offlineFirst',
     refetchInterval: 60_000,
     ...TODAY_REFRESH,
   });
@@ -92,16 +101,16 @@ async function fetchAll<T>(url: string): Promise<T[]> {
 }
 
 export function useStaff(orgId: string) {
-  return useQuery({ queryKey: keys.orgScoped(orgId, 'staff'), queryFn: () => fetchAll<Staff>(`${base(orgId)}/staff`) });
+  return useQuery({ queryKey: keys.orgScoped(orgId, 'staff'), queryFn: withOfflineCopy(webScope, `staff:${orgId}`, () => fetchAll<Staff>(`${base(orgId)}/staff`)), networkMode: 'offlineFirst' });
 }
 export function useEquipment(orgId: string) {
-  return useQuery({ queryKey: keys.orgScoped(orgId, 'equipment'), queryFn: () => fetchAll<Equipment>(`${base(orgId)}/equipment`) });
+  return useQuery({ queryKey: keys.orgScoped(orgId, 'equipment'), queryFn: withOfflineCopy(webScope, `equipment:${orgId}`, () => fetchAll<Equipment>(`${base(orgId)}/equipment`)), networkMode: 'offlineFirst' });
 }
 export function useCleaningPlans(orgId: string) {
-  return useQuery({ queryKey: keys.orgScoped(orgId, 'cleaning-plans'), queryFn: () => fetchAll<CleaningPlan>(`${base(orgId)}/cleaning-plans`) });
+  return useQuery({ queryKey: keys.orgScoped(orgId, 'cleaning-plans'), queryFn: withOfflineCopy(webScope, `cleaning-plans:${orgId}`, () => fetchAll<CleaningPlan>(`${base(orgId)}/cleaning-plans`)), networkMode: 'offlineFirst' });
 }
 export function useSuppliers(orgId: string) {
-  return useQuery({ queryKey: keys.orgScoped(orgId, 'suppliers'), queryFn: () => fetchAll<Supplier>(`${base(orgId)}/suppliers`) });
+  return useQuery({ queryKey: keys.orgScoped(orgId, 'suppliers'), queryFn: withOfflineCopy(webScope, `suppliers:${orgId}`, () => fetchAll<Supplier>(`${base(orgId)}/suppliers`)), networkMode: 'offlineFirst' });
 }
 export function useDevices(orgId: string) {
   return useQuery({ queryKey: keys.orgScoped(orgId, 'devices'), queryFn: () => fetchAll<Device>(`${base(orgId)}/devices`) });
@@ -138,7 +147,8 @@ export function useMembership(orgId: string) {
 export function useCustomTemplates(orgId: string) {
   return useQuery({
     queryKey: keys.orgScoped(orgId, 'custom-templates'),
-    queryFn: () => api.get<{ items: CustomTemplate[]; suggestions: TemplateSuggestion[] }>(`${base(orgId)}/custom-templates`),
+    queryFn: withOfflineCopy(webScope, `custom-templates:${orgId}`, () => api.get<{ items: CustomTemplate[]; suggestions: TemplateSuggestion[] }>(`${base(orgId)}/custom-templates`)),
+    networkMode: 'offlineFirst',
   });
 }
 /** Verificaciones del responsable que se solapan con [from, to]. */
@@ -198,7 +208,8 @@ export function useOrgMutation<TVars, TResult = unknown>(orgId: string, fn: (var
 export const orgApi = (orgId: string) => ({
   base: base(orgId),
   /** `idempotencyKey`: la misma en los reintentos del mismo registro (API §1.7). 200 y 201 son éxito. */
-  createRecord: (body: { type: RecordType; data: unknown; staffId?: string | null }, idempotencyKey?: string) =>
+  /** 2C: desde la cola sin conexión, con `offline`, `clientRecordedAt` y `clientSentAt` (hora del dispositivo). */
+  createRecord: (body: { type: RecordType; data: unknown; staffId?: string | null; offline?: true; clientRecordedAt?: string; clientSentAt?: string }, idempotencyKey?: string) =>
     api.post<{ record: AppRecord }>(`${base(orgId)}/records`, body, { idempotencyKey }).then((r) => r.record),
   amend: (recordId: string, body: { reason: string; data: unknown; staffId?: string | null }, idempotencyKey?: string) =>
     api.post<{ record: AppRecord }>(`${base(orgId)}/records/${recordId}/amendments`, body, { idempotencyKey }).then((r) => r.record),

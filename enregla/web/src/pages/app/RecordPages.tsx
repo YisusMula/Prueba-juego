@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { RECORD_TYPES } from '@shared/schemas';
+import { RECORD_TYPES, REFERENCE_DEFAULTS } from '@shared/schemas';
 import { useCleaningPlans, useCustomTemplates, useEquipment, useStaff, useSuppliers, useToday, orgApi } from '@/api/queries';
 import type { AppRecord } from '@/api/types';
+import { ApiError } from '@/api/client';
 import { useOrgContext } from '@/hooks/useOrgContext';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 import { Button, LinkButton } from '@/components/ui/Button';
@@ -16,6 +17,12 @@ import { RecordForm, type FormContext } from '@/features/RecordForms';
 import { RECORD_HELP, RECORD_ICON, RECORD_SHORT, RECORD_TINT, RECORD_TYPE_LABELS, isRecordType, recordSummary } from '@/features/recordMeta';
 import { WriteGuard } from '@/features/SubscriptionBanner';
 import { cn } from '@/lib/cn';
+import { isOnline, useOnline } from '@/hooks/useOnline';
+import { formatTime } from '@/lib/format';
+import { QueueFullError, isNetworkFailure, type QueueItem } from '@/lib/offlineQueue';
+import { PendingList, coolingsWithQueue, pendingOf, queueSummary, syncResultMessage, useQueueItems } from '@/features/offline/OfflineQueue';
+import { useWebQueue, webSender } from '@/features/offline/webQueue';
+import { useToast } from '@/components/ui/Overlay';
 
 export function RegisterHubPage() {
   const { path } = useOrgContext();
@@ -61,8 +68,9 @@ export function useFormContext(): { ctx: FormContext | null; error: unknown; ret
   const sup = useSuppliers(orgId);
   const staff = useStaff(orgId);
   const tpl = useCustomTemplates(orgId);
-  // Enfriamientos en curso (para cerrarlos): salen de «Hoy».
+  // Enfriamientos en curso (para cerrarlos): salen de «Hoy» y, sin conexión, también de la cola (2C).
   const today = useToday(orgId);
+  const queued = useQueueItems(useWebQueue(orgId));
   const all = [eq, plans, sup, staff, tpl];
   const error = all.find((q) => q.isError)?.error ?? null;
   const retry = () => all.forEach((q) => void q.refetch());
@@ -76,7 +84,7 @@ export function useFormContext(): { ctx: FormContext | null; error: unknown; ret
       timezone: tz,
       customTemplates: tpl.data.items,
       referenceValues: org.referenceValues,
-      coolings: today.data?.coolings ?? [],
+      coolings: coolingsWithQueue(today.data?.coolings ?? [], queued, org.referenceValues ?? REFERENCE_DEFAULTS),
     },
     error,
     retry,
@@ -96,7 +104,10 @@ export function RegisterTypePage() {
   const [saving, setSaving] = useState(false);
   const [serverError, setServerError] = useState<unknown>(null);
   const [saved, setSaved] = useState<AppRecord | null>(null);
+  const [queuedItem, setQueuedItem] = useState<QueueItem | null>(null);
   const [formKey, setFormKey] = useState(0);
+  const queue = useWebQueue(orgId);
+  const online = useOnline();
   useDocumentTitle(isRecordType(type) ? `Registrar ${RECORD_SHORT[type].toLowerCase()}` : 'Registrar');
 
   if (!isRecordType(type)) return <Navigate to={path('registrar')} replace />;
@@ -116,16 +127,43 @@ export function RegisterTypePage() {
     setServerError(null);
     setLastData(data);
     const body = { type, data, staffId: staffId || null };
+    const key = keys.keyFor(body);
+    const recordedAt = new Date().toISOString();
+    // 2C: sin conexión (o si falla por red), a la cola del dispositivo con la misma clave y la hora de ahora.
+    const toQueue = async () => {
+      if (!queue) throw new Error('Sin sesión');
+      try {
+        const item = await queue.enqueue({
+          id: key,
+          recordedAt,
+          type,
+          data: data as Record<string, unknown>,
+          staffId: staffId || null,
+          staffName: ctx?.staff.find((x) => x.id === staffId)?.name ?? null,
+          summary: queueSummary(type, data as Record<string, unknown>, ctx),
+        });
+        keys.reset();
+        setQueuedItem(item);
+        window.scrollTo({ top: 0 });
+      } catch (e) {
+        setServerError(new ApiError(0, 'BAD_REQUEST', e instanceof QueueFullError ? e.message : 'No se ha podido guardar en este dispositivo. Anótalo en papel y regístralo cuando vuelva la conexión.'));
+      }
+    };
     try {
+      if (!isOnline() && queue) {
+        await toQueue();
+        return;
+      }
       // Misma clave en los reintentos de este mismo registro: el servidor no lo duplica (200 = ya guardado).
-      const record = await orgApi(orgId).createRecord(body, keys.keyFor(body));
+      const record = await orgApi(orgId).createRecord(body, key);
       keys.reset();
       await qc.invalidateQueries({ queryKey: ['org', orgId] });
       // La confirmación es el propio panel (sin aviso flotante que se quede en la pantalla siguiente).
       setSaved(record);
       window.scrollTo({ top: 0 });
     } catch (err) {
-      setServerError(err);
+      if (isNetworkFailure(err) && queue) await toQueue();
+      else setServerError(err);
     } finally {
       setSaving(false);
     }
@@ -146,7 +184,17 @@ export function RegisterTypePage() {
           </span>
         }
       />
-      {saved ? (
+      {queuedItem ? (
+        <QueuedPanel
+          item={queuedItem}
+          online={online}
+          onAnother={() => {
+            setQueuedItem(null);
+            setFormKey((k) => k + 1);
+            if (eqParam || planParam || tplParam || coolParam) navigate(path(`registrar/${type}`), { replace: true });
+          }}
+        />
+      ) : saved ? (
         <SavedPanel
           record={saved}
           onAnother={() => {
@@ -195,6 +243,72 @@ export function RegisterTypePage() {
           </WriteGuard>
         </Card>
       )}
+    </>
+  );
+}
+
+/**
+ * 2C: guardado en ESTE dispositivo, no en el servidor. Nunca dice «Guardado» a secas: se enviará al
+ * volver la conexión y llegará marcado como anotado sin conexión, con su hora.
+ */
+function QueuedPanel({ item, online, onAnother }: { item: QueueItem; online: boolean; onAnother: () => void }) {
+  const { path, tz } = useOrgContext();
+  return (
+    <div role="status" className="max-w-3xl animate-fade-up rounded-3xl border-2 border-warn/60 bg-warn-soft p-6 text-center sm:p-10" data-testid="record-queued">
+      <span className="mx-auto grid size-20 animate-pop place-items-center rounded-3xl bg-warn-solid text-white shadow-pop">
+        <Icon name="upload" size={44} strokeWidth={2.5} />
+      </span>
+      <h2 className="mt-5 text-3xl font-extrabold">Guardado en este dispositivo</h2>
+      <p className="mt-1 text-lg font-semibold">{online ? 'Se está enviando…' : 'Se enviará al volver la conexión'}</p>
+      <p className="mt-3 text-lg font-semibold">{item.summary}</p>
+      <p className="text-ink-muted">Anotado a las {formatTime(item.recordedAt, tz)}. Llegará marcado como «anotado sin conexión», con esta hora y la de recepción.</p>
+      <div className="mx-auto mt-7 grid max-w-md gap-3 sm:grid-cols-2">
+        <Button size="lg" icon="plus" onClick={onAnother}>
+          Registrar otro
+        </Button>
+        <LinkButton to={path('pendientes')} size="lg" variant="secondary" icon="list">
+          Ver pendientes
+        </LinkButton>
+      </div>
+    </div>
+  );
+}
+
+/** 2C: registros anotados sin conexión en este dispositivo, con su estado. */
+export function PendingPage() {
+  const { orgId, tz } = useOrgContext();
+  useDocumentTitle('Pendientes de enviar');
+  const queue = useWebQueue(orgId);
+  const items = useQueueItems(queue);
+  const online = useOnline();
+  const toast = useToast();
+  const [syncing, setSyncing] = useState(false);
+  const sendNow = async () => {
+    if (!queue || !isOnline()) return;
+    setSyncing(true);
+    try {
+      const r = await queue.flush(webSender(orgId));
+      const m = syncResultMessage(r);
+      if (m) toast.show(m.text, m.tone);
+    } finally {
+      setSyncing(false);
+    }
+  };
+  return (
+    <>
+      <PageHeader title="Pendientes de enviar" subtitle={pendingOf(items).length === 0 ? undefined : 'Registros anotados sin conexión en este dispositivo.'} />
+      <Card className="max-w-3xl">
+        <PendingList
+          items={items}
+          tz={tz}
+          online={online}
+          syncing={syncing}
+          onSendNow={() => void sendNow()}
+          onRetry={(id) => void queue?.retry(id).then(sendNow)}
+          onDiscard={(id) => void queue?.discard(id)}
+          onClearSent={() => void queue?.clearSent()}
+        />
+      </Card>
     </>
   );
 }

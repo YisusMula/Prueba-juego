@@ -15,7 +15,7 @@ import { CSV_HEADERS, csvLine, csvRow, type ReportRecord } from './format.js';
 import { MAX_PDF_BYTES, renderPdfInProcess, renderPdfInWorker, type PdfJob } from './pdf-render.js';
 import { computeCompliance } from '../tasks/service.js';
 import { verificationsOverlapping } from '../verifications/routes.js';
-import { periodAlertSummary, recordsAddedAfter } from './summary.js';
+import { periodAlertSummary, periodOfflineSummary, recordsAddedAfter } from './summary.js';
 import { establishmentView } from '../views.js';
 import type { PdfSummary } from './pdf.js';
 
@@ -206,6 +206,7 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
         daysEvaluated: compliance.overall.daysEvaluated,
         // Días y tareas sin registrar, con un tope (el PDF dice cuántas faltan si se supera).
         missingDays: compliance.days.filter((d) => d.missing.length > 0).map((d) => ({ date: d.date, items: d.missing })),
+        offline: await periodOfflineSummary(db, ctx.org, q.from, q.to),
       };
       await audit(db, { event: 'report.generated', organizationId: ctx.org.id, userId: ctx.userId, ip: req.ip, metadata: { format: 'pdf', from: q.from, to: q.to, types: q.types } });
       const job: PdfJob = {

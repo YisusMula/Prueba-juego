@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { COOKING_PROCESS_LABELS, RECEPTION_CATEGORY_LABELS, RECORD_TYPES, RECORD_TYPE_LABELS } from '@shared/schemas';
+import { COOKING_PROCESS_LABELS, RECEPTION_CATEGORY_LABELS, RECORD_TYPES, RECORD_TYPE_LABELS, offlineNote, unverifiedSignatureNote } from '@shared/schemas';
 import { orgApi, useRecord, useRecords, type RecordFilters } from '@/api/queries';
 import { isApiError } from '@/api/client';
 import type { AppRecord, RecordType } from '@/api/types';
@@ -160,6 +160,12 @@ function RecordRow({ record: r, tz, to }: { record: AppRecord; tz: string; to: s
           {r.alert ? <Badge tone="bad" icon="alert">Alerta</Badge> : null}
           {r.amendedByRecordId ? <Badge tone="warn" icon="pencil">Corregido</Badge> : null}
           {r.amendsRecordId ? <Badge tone="info" icon="pencil">Corrección</Badge> : null}
+          {r.offline ? (
+            <Badge tone={r.offline.status !== 'ok' || r.offline.clockSkewed ? 'warn' : 'info'} icon="wifiOff">
+              {r.offline.status === 'late' ? 'Sin conexión · fuera de plazo' : r.offline.status === 'inconsistent' ? 'Sin conexión · hora incoherente' : r.offline.clockSkewed ? 'Sin conexión · reloj desajustado' : 'Sin conexión'}
+            </Badge>
+          ) : null}
+          {r.signatureUnverified ? <Badge tone="bad" icon="alert">Firma sin verificar</Badge> : null}
         </span>
         <Icon name="chevronRight" className="hidden shrink-0 text-ink-muted sm:block" />
       </Link>
@@ -453,6 +459,16 @@ function RecordDetail({ recordId }: { recordId: string }) {
             {(amends.staff?.name ?? amends.user?.name) !== (r.staff?.name ?? r.user?.name) ? ` · Firmante anterior: ${amends.staff?.name ?? amends.user?.name ?? '—'}` : ''}.
           </Callout>
         ) : null}
+        {r.offline ? (
+          <Callout tone={r.offline.status !== 'ok' || r.offline.clockSkewed ? 'warn' : 'info'} icon="wifiOff" title="Anotado sin conexión">
+            <span data-testid="record-offline">{offlineNote(r.offline, tz)}.</span>
+          </Callout>
+        ) : null}
+        {r.signatureUnverified ? (
+          <Callout tone="bad" icon="alert" title="Firma no verificada al sincronizar">
+            <span data-testid="record-unverified">{unverifiedSignatureNote(r.signatureUnverified)}.</span>
+          </Callout>
+        ) : null}
         {mode === 'view' ? (
           <Card>
             <div className="mb-4 flex items-center gap-3">
@@ -475,7 +491,10 @@ function RecordDetail({ recordId }: { recordId: string }) {
               </div>
               <div>
                 <dt className="text-ink-muted">Fecha del registro</dt>
-                <dd className="font-semibold">{formatDateTime(r.effectiveAt, tz)}</dd>
+                <dd className="font-semibold">
+                  {formatDateTime(r.effectiveAt, tz)}
+                  {r.offline ? <span className="block font-normal text-ink-muted">Recibido el {formatDateTime(r.offline.receivedAt, tz)}</span> : null}
+                </dd>
               </div>
               {r.amendsRecordId ? (
                 <div className="sm:col-span-3">

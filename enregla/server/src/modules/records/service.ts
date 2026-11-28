@@ -1,8 +1,9 @@
 import type { z } from 'zod';
+import { sql } from 'kysely';
 import * as S from '../../schemas/index.js';
 import type { DB } from '../../db/index.js';
 import { json } from '../../db/index.js';
-import type { Organization, RecordRow } from '../../db/types.js';
+import type { Organization, RecordRow, UnverifiedSignature } from '../../db/types.js';
 import { AppError, conflict, notFound } from '../../lib/errors.js';
 import { localDate } from '../../lib/dates.js';
 
@@ -425,6 +426,37 @@ async function prepare(db: DB, type: S.RecordType, raw: unknown, pc: PrepareCtx)
   }
 }
 
+/** 2C: lo que dice el dispositivo de un registro anotado sin conexión. */
+export interface OfflineMeta {
+  recordedAt: Date;
+  sentAt: Date;
+}
+
+/** Lee los campos de la cola sin conexión del cuerpo de la petición (null si no es un envío sin conexión). */
+export function parseOfflineMeta(body: unknown): OfflineMeta | null {
+  const r = S.offlineMetaBody.safeParse(body ?? {});
+  if (!r.success) {
+    const details = r.error.issues.slice(0, 10).map((i) => ({ path: i.path.map(String).join('.'), message: i.message }));
+    throw new AppError(400, 'VALIDATION_ERROR', S.validationSummary(details), details);
+  }
+  if (r.data.offline !== true) return null;
+  return { recordedAt: new Date(r.data.clientRecordedAt!), sentAt: new Date(r.data.clientSentAt!) };
+}
+
+/**
+ * Hora observada que calculará la base de datos (trigger records_offline_trg, 0014) para un registro
+ * sin conexión recibido en `now`. La usa la app solo para lo que depende de la hora del hecho al
+ * prepararlo (fin de un enfriamiento, fecha de hoy para la caducidad); la que se guarda la pone la base
+ * de datos.
+ */
+export async function estimateObservedAt(db: DB, now: Date, meta: OfflineMeta): Promise<Date | null> {
+  const { rows } = await sql<{ value: string }>`SELECT value FROM enregla_owner_settings WHERE key = 'offline_window_hours'`.execute(db);
+  const hours = Math.max(1, Math.min(168, Number.parseInt(rows[0]?.value ?? '', 10) || S.OFFLINE_WINDOW_HOURS_DEFAULT));
+  const obs = meta.recordedAt.getTime() + (now.getTime() - meta.sentAt.getTime());
+  if (obs > now.getTime() + 120_000 || obs < now.getTime() - hours * 3_600_000) return null;
+  return new Date(Math.min(obs, now.getTime()));
+}
+
 export async function resolveStaff(db: DB, orgId: string, staffId: string) {
   const st = await db.selectFrom('staff').selectAll().where('id', '=', staffId).where('organization_id', '=', orgId).executeTakeFirst();
   if (!st) throw notFound('Miembro del personal');
@@ -440,7 +472,7 @@ export async function createRecord(
   requestedType: S.RecordType | null,
   rawData: unknown,
   amendment?: { originalId: string; reason: string },
-  opts: { now?: Date } = {},
+  opts: { now?: Date; offline?: OfflineMeta | null; unverifiedSignature?: UnverifiedSignature | null } = {},
 ): Promise<RecordRow> {
   let original: RecordRow | undefined;
   let type: S.RecordType;
@@ -455,13 +487,20 @@ export async function createRecord(
     if (already) throw conflict('Este registro ya tiene una enmienda: enmienda la versión más reciente');
   }
   const now = opts.now ?? new Date();
-  const prepared = await prepare(db, type, rawData, { org, today: localDate(now, org.timezone), now, previous: original });
+  const offline = amendment ? null : (opts.offline ?? null);
+  if (amendment && opts.offline) throw validationError('offline', 'Las correcciones necesitan conexión: no se pueden enviar desde la cola sin conexión');
+  // 2C: un registro sin conexión se prepara con la hora a la que se anotó (fin de un enfriamiento,
+  // caducidad respecto a ese día). Fuera de plazo, con la de recepción (como lo guardará la base de datos).
+  const factAt = offline ? ((await estimateObservedAt(db, now, offline)) ?? now) : now;
+  const prepared = await prepare(db, type, rawData, { org, today: localDate(factAt, org.timezone), now: factAt, previous: original });
   // En una corrección, por defecto se conserva el firmante del original (aunque ya esté desactivado).
   const staffId = actor.staffId === undefined ? (original?.staff_id ?? null) : actor.staffId;
   let staffName: string | null = null;
   if (staffId && original && staffId === original.staff_id) staffName = original.staff_name;
   else if (staffId) staffName = (await resolveStaff(db, org.id, staffId)).name;
-  if (!staffId && !actor.userId) throw validationError('staffId', 'Indica quién realiza el registro');
+  const unverified = offline ? (opts.unverifiedSignature ?? null) : null;
+  if (unverified && (staffId || actor.userId)) throw new Error('Una firma sin verificar no puede ir a nombre de nadie');
+  if (!staffId && !actor.userId && !unverified) throw validationError('staffId', 'Indica quién realiza el registro');
   try {
     return await db
       .insertInto('records')
@@ -481,6 +520,11 @@ export async function createRecord(
         amends_record_id: original?.id ?? null,
         amendment_reason: amendment?.reason ?? null,
         alert: prepared.alert,
+        // 2C: lo que dice el dispositivo; la hora observada y las marcas las calcula la base de datos.
+        offline: offline != null,
+        client_recorded_at: offline?.recordedAt ?? null,
+        client_sent_at: offline?.sentAt ?? null,
+        unverified_signature: unverified,
         // Hora del servidor de aplicación (reloj inyectable en tests). effective_at la fija un trigger.
         ...(opts.now ? { created_at: opts.now } : {}),
       })

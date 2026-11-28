@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -7,6 +7,7 @@ import {
   KIOSK_CORRECTION_REASON_LABELS,
   RECORD_TYPES,
   RECORD_TYPE_LABELS,
+  REFERENCE_DEFAULTS,
   TEMP_RANGE_MESSAGE,
   type KioskCorrectionReason,
 } from '@shared/schemas';
@@ -23,16 +24,25 @@ import { RecordForm, TEMP_ACTIONS, physicallyValidTemp, type FormContext } from 
 import { IdempotencyKeys } from '@/lib/idempotency';
 import { RECORD_ICON, RECORD_SHORT, RECORD_TINT, recordSummary, signer } from '@/features/recordMeta';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
-import { useOnline } from '@/hooks/useOnline';
+import { isOnline, useOnline } from '@/hooks/useOnline';
+import { useOptionalToast as useToast } from '@/components/ui/Overlay';
+import { KIOSK_SCOPE, clearSnapshots, useOfflineDataTime, withOfflineCopy } from '@/lib/offlineCache';
+import { QueueFullError, getQueue, isNetworkFailure, kioskOwner, type QueueItem, type Sender } from '@/lib/offlineQueue';
+import { PendingIndicator, PendingList, coolingsWithQueue, pendingOf, pendingToday, queueSummary, syncResultMessage, useQueueItems, useQueueSync, withQueuedCoolings } from '@/features/offline/OfflineQueue';
 import { remeasureDue, useNow } from '@/hooks/useNow';
 import { formatCompliance, formatRange, formatTemp, formatTime, isOutOfRange, periodDueText, plural, quedan, startedAtText } from '@/lib/format';
 import { storage } from '@/lib/storage';
+import { platform } from '@/lib/platform';
 import { cn } from '@/lib/cn';
 import { kioskApi } from './kioskApi';
 import { KioskPairPage } from './KioskPair';
 
-/** Persona que está registrando. El PIN vive SOLO en memoria y caduca por inactividad. */
-type Person = { id: string; name: string; hasPin: boolean; pin?: string };
+/**
+ * Persona que está registrando. El PIN vive SOLO en memoria y caduca por inactividad. Sin conexión no
+ * se puede comprobar (`pinUnchecked`): viaja con el registro en la cola y lo verifica el servidor al
+ * sincronizar (la tablet no guarda PIN ni verificadores de PIN para comprobarlos).
+ */
+type Person = { id: string; name: string; hasPin: boolean; pin?: string; pinUnchecked?: boolean };
 type Target = { kind: 'temp'; equipmentId: string } | { kind: 'form'; type: RecordType; preset?: Record<string, string> };
 /** Último registro guardado en esta tablet: se puede corregir durante 2 minutos (1.5). */
 type Recent = { record: AppRecord; person: Person; savedAt: number };
@@ -44,6 +54,8 @@ type Screen =
   | { name: 'pick-equipment' }
   | { name: 'form'; type: RecordType; preset?: Record<string, string> }
   | { name: 'result'; record: AppRecord; person: Person; corrected?: boolean }
+  | { name: 'queued'; item: QueueItem; person: Person }
+  | { name: 'queue' }
   | { name: 'correct'; recent: Recent }
   | { name: 'manager'; action: 'exit' | 'unpair' | 'unlock'; staff?: { id: string; name: string } };
 type Pending = { type: RecordType; data: unknown };
@@ -70,6 +82,12 @@ export const CONFIRM_ARM_MS = 700;
 export const RESULT_MS = 2_500;
 export const RESULT_ALERT_MS = 6_000;
 const CORRECTION_MS = KIOSK_CORRECTION_MINUTES * 60_000;
+
+const platformOnline = (cb: () => void) => platform.online.subscribe(cb);
+const coolingRefs = (ctx: KioskContext) => ({
+  coolingTargetTemp: ctx.referenceValues?.coolingTargetTemp ?? REFERENCE_DEFAULTS.coolingTargetTemp,
+  coolingMaxMinutes: ctx.referenceValues?.coolingMaxMinutes ?? REFERENCE_DEFAULTS.coolingMaxMinutes,
+});
 
 export function KioskPage() {
   useDocumentTitle('Modo cocina');
@@ -104,11 +122,13 @@ export function KioskPage() {
       token={token}
       onRevoked={() => {
         storage.setKioskToken(null);
+        void clearSnapshots(KIOSK_SCOPE);
         setToken(null);
         setRevoked(true);
       }}
       onUnpair={() => {
         storage.setKioskToken(null);
+        void clearSnapshots(KIOSK_SCOPE);
         setToken(null);
       }}
       onExit={(by) => setExited(by)}
@@ -187,8 +207,23 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
   const qc = useQueryClient();
   const online = useOnline();
   const now = useClock();
-  const ctxQ = useQuery({ queryKey: ['kiosk', 'context'], queryFn: () => kioskApi.context(token), refetchInterval: 5 * 60_000, ...TODAY_REFRESH });
-  const todayQ = useQuery({ queryKey: ['kiosk', 'today'], queryFn: () => kioskApi.today(token), refetchInterval: 60_000, ...TODAY_REFRESH });
+  // 2C: el contexto y las tareas de hoy se guardan en la tablet; sin conexión se usan y se dice de cuándo son.
+  const ctxQ = useQuery({
+    queryKey: ['kiosk', 'context'],
+    queryFn: withOfflineCopy(KIOSK_SCOPE, 'context', () => kioskApi.context(token)),
+    refetchInterval: 5 * 60_000,
+    networkMode: 'offlineFirst',
+    ...TODAY_REFRESH,
+  });
+  const todayQ = useQuery({
+    queryKey: ['kiosk', 'today'],
+    queryFn: withOfflineCopy(KIOSK_SCOPE, 'today', () => kioskApi.today(token)),
+    refetchInterval: 60_000,
+    networkMode: 'offlineFirst',
+    ...TODAY_REFRESH,
+  });
+  const dataTime = useOfflineDataTime();
+  const toast = useToast();
   // Se puede abrir directamente en «¿Quién eres?» (estado de navegación `{ kioskStart: 'who' }`).
   const location = useLocation();
   const [screen, setScreen] = useState<Screen>(() =>
@@ -212,15 +247,8 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
     const t = window.setTimeout(() => setConfirmArmed(true), CONFIRM_ARM_MS);
     return () => window.clearTimeout(t);
   }, [confirmWho]);
-  // Clave de idempotencia por registro: se reutiliza en los reintentos (también los automáticos al volver la conexión).
+  // Clave de idempotencia por registro: se reutiliza en los reintentos y, si falla por red, es la del registro en la cola.
   const [keys] = useState(() => new IdempotencyKeys());
-  /** Último envío que falló por red o tiempo agotado: se reintenta solo al volver `online`. */
-  const [failed, setFailedState] = useState<{ pending: Pending; who: Person } | null>(null);
-  const failedRef = useRef<{ pending: Pending; who: Person } | null>(null);
-  const setFailed = (f: { pending: Pending; who: Person } | null) => {
-    failedRef.current = f;
-    setFailedState(f);
-  };
 
   const unauthorized = [ctxQ.error, todayQ.error].some((e) => isApiError(e) && e.code === 'UNAUTHENTICATED');
   useEffect(() => {
@@ -262,6 +290,23 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
 
   const ctx = ctxQ.data;
   const readOnly = ctx?.organization.readOnly ?? false;
+  const tz = ctx?.organization.timezone ?? 'Europe/Madrid';
+
+  // 2C: cola de la tablet (de ESTE local) y envío automático al volver la conexión.
+  const orgId = ctx?.organization.id;
+  const queue = useMemo(() => (orgId ? getQueue(kioskOwner(orgId)) : null), [orgId]);
+  const queueItems = useQueueItems(queue);
+  const pendingItems = pendingOf(queueItems);
+  const sender = useMemo<Sender>(
+    () => (item, meta) => kioskApi.createRecord(token, { staffId: item.staffId!, ...(item.pin ? { pin: item.pin } : {}), type: item.type, data: item.data, ...meta }, item.id),
+    [token],
+  );
+  const { flushNow, syncing } = useQueueSync(queue, sender, (r) => {
+    if (r.stopped === 'auth') return onRevoked();
+    const m = syncResultMessage(r);
+    if (m) toast.show(m.text, m.tone);
+    if (r.sent > 0) void qc.invalidateQueries({ queryKey: ['kiosk', 'today'] });
+  });
 
   const goTarget = (t: Target | null) => {
     if (!t) return setScreen({ name: 'home' });
@@ -295,23 +340,60 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
     }));
   };
 
+  /**
+   * 2C: sin conexión (o si el envío falla por red o tiempo de espera) el registro se guarda en la tablet
+   * con su clave de idempotencia y la hora del dispositivo, y se envía solo al volver la conexión.
+   */
+  const enqueue = async (pending: Pending, who: Person, id?: string, recordedAt?: string) => {
+    if (!queue) return;
+    try {
+      const item = await queue.enqueue({
+        id,
+        recordedAt,
+        type: pending.type,
+        data: pending.data as Record<string, unknown>,
+        staffId: who.id,
+        staffName: who.name,
+        pin: who.pin,
+        summary: queueSummary(pending.type, pending.data as Record<string, unknown>, formCtx),
+      });
+      keys.reset();
+      setPerson(who);
+      setScreen({ name: 'queued', item, person: who });
+    } catch (err) {
+      setServerError(null);
+      setNotice(err instanceof QueueFullError ? err.message : 'No se ha podido guardar en esta tablet. Anótalo en papel y regístralo cuando vuelva la conexión.');
+      setScreen({ name: 'home' });
+    }
+  };
+
   const submit = async (pending: Pending, who: Person | null = person) => {
     if (!who) return setScreen({ name: 'who', then: null });
     setSaving(true);
     setServerError(null);
-    setFailed(null);
+    const recordedAt = new Date().toISOString();
+    const key = keys.keyFor({ staffId: who.id, ...pending });
     try {
-      const record = await kioskApi.createRecord(token, { staffId: who.id, pin: who.pin, type: pending.type, data: pending.data }, keys.keyFor({ staffId: who.id, ...pending }));
+      if (!isOnline()) {
+        await enqueue(pending, who, key, recordedAt);
+        return;
+      }
+      const record = await kioskApi.createRecord(token, { staffId: who.id, pin: who.pin, type: pending.type, data: pending.data }, key);
       keys.reset();
-      setPerson(who);
+      setPerson({ ...who, pinUnchecked: false });
       setRecent({ record, person: { id: who.id, name: who.name, hasPin: who.hasPin }, savedAt: Date.now() });
       setScreen({ name: 'result', record, person: who });
       void qc.invalidateQueries({ queryKey: ['kiosk', 'today'] });
     } catch (err) {
+      if (isNetworkFailure(err)) {
+        // Sin respuesta: a la cola con la MISMA clave (si llegó al servidor, no se duplica).
+        await enqueue(pending, who, key, recordedAt);
+        return;
+      }
       if (isApiError(err)) {
         if (err.code === 'UNAUTHENTICATED') return onRevoked();
         if (err.code === 'PIN_REQUIRED' || err.code === 'INVALID_PIN') {
-          const p = { ...who, pin: undefined };
+          const p = { ...who, pin: undefined, pinUnchecked: false };
           setPerson(null);
           setScreen({ name: 'pin', person: p, then: null, error: err.code === 'INVALID_PIN' ? 'PIN incorrecto. Prueba otra vez.' : 'Introduce tu PIN', retry: pending });
           return;
@@ -326,7 +408,6 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
         if (err.code === 'READ_ONLY') {
           void qc.invalidateQueries({ queryKey: ['kiosk', 'context'] });
         }
-        if (err.retryable) setFailed({ pending, who });
       }
       setServerError(err);
     } finally {
@@ -334,25 +415,24 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
     }
   };
 
-  // Al volver la conexión: se refrescan los datos y se reintenta el registro que falló (misma clave).
-  const submitRef = useRef(submit);
+  // Al volver la conexión se refrescan los datos (la cola se envía sola, useQueueSync).
   useEffect(() => {
-    submitRef.current = submit;
-  });
-  useEffect(() => {
-    const onOnline = () => {
-      void qc.invalidateQueries({ queryKey: ['kiosk'] });
-      const f = failedRef.current;
-      failedRef.current = null;
-      setFailedState(null);
-      if (f) void submitRef.current(f.pending, f.who);
-    };
-    window.addEventListener('online', onOnline);
-    return () => window.removeEventListener('online', onOnline);
+    return platformOnline(() => {
+      if (isOnline()) void qc.invalidateQueries({ queryKey: ['kiosk'] });
+    });
   }, [qc]);
 
   /** Identificación con PIN: se comprueba en el servidor ANTES de dejar registrar. */
   const verify = async (p: Person, pin: string, then: Target | null, retry?: Pending) => {
+    // 2C: sin conexión no se puede comprobar el PIN aquí (la tablet no guarda verificadores): viaja con
+    // el registro y lo comprueba el servidor al enviarlo. Si es incorrecto, el registro llegará SIN firma.
+    const offlinePerson = () => {
+      const who = { ...p, pin, pinUnchecked: true };
+      if (retry) return void submit(retry, who);
+      setPerson(who);
+      goTarget(then);
+    };
+    if (!isOnline()) return offlinePerson();
     setVerifying(true);
     try {
       await kioskApi.verifyPin(token, { staffId: p.id, pin });
@@ -365,6 +445,10 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
       setPerson(who);
       goTarget(then);
     } catch (err) {
+      if (isNetworkFailure(err)) {
+        setVerifying(false);
+        return offlinePerson();
+      }
       if (isApiError(err) && err.code === 'UNAUTHENTICATED') return onRevoked();
       if (isApiError(err) && err.code === 'PIN_LOCKED') {
         setLockedStaff({ id: p.id, name: p.name });
@@ -394,9 +478,11 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
         timezone: ctx.organization.timezone,
         customTemplates: ctx.customTemplates ?? [],
         referenceValues: ctx.referenceValues,
-        coolings: todayQ.data?.coolings ?? [],
+        // Con los enfriamientos iniciados o cerrados en la cola (2C).
+        coolings: coolingsWithQueue(todayQ.data?.coolings ?? [], queueItems, coolingRefs(ctx)),
       }
     : null;
+  const todayView = ctx ? withQueuedCoolings(todayQ.data, queueItems, coolingRefs(ctx)) : todayQ.data;
   const showRecent = canCorrect && (screen.name === 'home' || screen.name === 'who' || screen.name === 'pick-equipment');
 
   return (
@@ -424,6 +510,7 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
             </span>
           </button>
           <div className="ml-auto flex shrink-0 items-center gap-2">
+            <PendingIndicator items={queueItems} large syncing={syncing} onClick={() => setScreen({ name: 'queue' })} />
             {person ? (
               <button type="button" onClick={forgetPerson} className="flex min-h-16 items-center gap-2 rounded-2xl border-2 border-brand bg-brand-soft px-4 font-bold">
                 <Icon name="user" size={24} />
@@ -514,9 +601,14 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
       ) : null}
 
       {!online ? (
-        <div role="status" className="bg-ink px-4 py-3 text-center text-lg font-semibold text-paper">
+        <div role="status" className="bg-ink px-4 py-3 text-center text-lg font-semibold text-paper" data-testid="kiosk-offline">
           <Icon name="wifiOff" size={22} className="mr-2 inline" />
-          {failed ? 'Sin internet: el último registro se guardará solo en cuanto vuelva la conexión.' : 'Sin internet: no se puede guardar. Anótalo y regístralo cuando vuelva.'}
+          Sin internet: lo que registres se guarda en esta tablet y se envía solo al volver la conexión.
+          {dataTime ? <span className="block text-base font-normal opacity-90">Datos de las {formatTime(new Date(dataTime).toISOString(), tz)} del {new Date(dataTime).toLocaleDateString('es-ES', { day: 'numeric', month: 'numeric', timeZone: tz })}: pueden no estar al día.</span> : null}
+        </div>
+      ) : dataTime ? (
+        <div role="status" className="bg-warn-soft px-4 py-2 text-center text-base font-semibold text-ink">
+          No se pueden actualizar los datos: son de las {formatTime(new Date(dataTime).toISOString(), tz)}.
         </div>
       ) : null}
       {readOnly ? (
@@ -534,7 +626,7 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
             action={
               <div className="flex flex-wrap gap-2">
                 {lockedStaff ? (
-                  <Button icon="lock" onClick={() => setScreen({ name: 'manager', action: 'unlock', staff: lockedStaff })}>
+                  <Button icon="lock" disabled={!online} onClick={() => setScreen({ name: 'manager', action: 'unlock', staff: lockedStaff })}>
                     Desbloquear (responsable)
                   </Button>
                 ) : null}
@@ -554,9 +646,9 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
           </Callout>
         ) : null}
         {showRecent && recent ? (
-          <RecentBanner recent={recent} secondsLeft={correctionLeft} tz={ctx?.organization.timezone ?? 'Europe/Madrid'} onCorrect={() => setScreen({ name: 'correct', recent })} />
+          <RecentBanner recent={recent} secondsLeft={correctionLeft} tz={ctx?.organization.timezone ?? 'Europe/Madrid'} online={online} onCorrect={() => setScreen({ name: 'correct', recent })} />
         ) : null}
-        {ctxQ.isPending || todayQ.isPending ? (
+        {(ctxQ.isPending && !ctxQ.data) || (todayQ.isPending && !todayQ.data) ? (
           <div role="status" className="grid gap-4 sm:grid-cols-2">
             <span className="sr-only">Cargando…</span>
             <Skeleton className="h-28" />
@@ -564,7 +656,7 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
             <Skeleton className="h-28" />
             <Skeleton className="h-28" />
           </div>
-        ) : ctxQ.isError || todayQ.isError || !ctx || !todayQ.data || !formCtx ? (
+        ) : !ctx || !todayQ.data || !todayView || !formCtx ? (
           <div className="py-12 text-center" role="alert">
             <h1 className="text-3xl font-extrabold">No se puede conectar</h1>
             <p className="mt-2 text-xl text-ink-muted">{errorMessage(ctxQ.error ?? todayQ.error)}</p>
@@ -583,8 +675,10 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
         ) : screen.name === 'home' ? (
           <KioskHome
             ctx={ctx}
-            today={todayQ.data}
+            today={todayView}
             readOnly={readOnly}
+            online={online}
+            queued={queueItems}
             onStart={start}
             onExit={() => setScreen({ name: 'manager', action: 'exit' })}
             onUnpair={() => setScreen({ name: 'manager', action: 'unpair' })}
@@ -615,7 +709,7 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
             onDone={(pin) => void verify(screen.person, pin, screen.then, screen.retry)}
           />
         ) : screen.name === 'pick-equipment' ? (
-          <PickEquipment ctx={ctx} today={todayQ.data} onBack={() => setScreen({ name: 'home' })} onPick={(id) => setScreen({ name: 'temp', equipmentId: id })} />
+          <PickEquipment ctx={ctx} today={todayQ.data} queued={queueItems} onBack={() => setScreen({ name: 'home' })} onPick={(id) => setScreen({ name: 'temp', equipmentId: id })} />
         ) : screen.name === 'temp' ? (
           <TempScreen
             key={screen.equipmentId}
@@ -679,6 +773,39 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
               else onExit(by);
             }}
           />
+        ) : screen.name === 'queued' ? (
+          <QueuedScreen
+            key={screen.item.id}
+            item={screen.item}
+            person={screen.person}
+            tz={tz}
+            pending={pendingItems.length}
+            onContinue={() => {
+              setPerson(screen.person);
+              setScreen(screen.item.type === 'temperatura' ? { name: 'pick-equipment' } : { name: 'home' });
+            }}
+            onSomeoneElse={forgetPerson}
+            onShowQueue={() => setScreen({ name: 'queue' })}
+          />
+        ) : screen.name === 'queue' ? (
+          <section aria-labelledby="kqueue" className="mx-auto max-w-3xl">
+            <BackButton onClick={() => setScreen({ name: 'home' })} />
+            <h1 id="kqueue" className="mb-4 text-3xl font-extrabold">
+              Registros sin enviar
+            </h1>
+            <PendingList
+              items={queueItems}
+              tz={tz}
+              large
+              online={online}
+              syncing={syncing}
+              device="esta tablet"
+              onSendNow={() => void flushNow()}
+              onRetry={(id) => void queue?.retry(id).then(() => flushNow())}
+              onDiscard={(id) => void queue?.discard(id)}
+              onClearSent={() => void queue?.clearSent()}
+            />
+          </section>
         ) : (
           <ResultScreen
             key={screen.record.id}
@@ -686,7 +813,7 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
             person={screen.person}
             corrected={screen.corrected}
             tz={ctx.organization.timezone}
-            canCorrect={!screen.corrected && canCorrect && recent?.record.id === screen.record.id}
+            canCorrect={online && !screen.corrected && canCorrect && recent?.record.id === screen.record.id}
             onContinue={() => {
               setPerson(screen.corrected ? null : screen.person);
               // De temperatura en temperatura: directamente a la lista de equipos, con la persona elegida.
@@ -710,7 +837,7 @@ function BackButton({ onClick, label = 'Volver' }: { onClick: () => void; label?
 }
 
 /** Aviso del último registro, con «Corregir» mientras quedan los 2 minutos (1.5). */
-function RecentBanner({ recent, secondsLeft, tz, onCorrect }: { recent: Recent; secondsLeft: number; tz: string; onCorrect: () => void }) {
+function RecentBanner({ recent, secondsLeft, tz, online, onCorrect }: { recent: Recent; secondsLeft: number; tz: string; online: boolean; onCorrect: () => void }) {
   const s = recordSummary(recent.record);
   return (
     <div className="mb-5 flex flex-wrap items-center gap-3 rounded-3xl border-2 border-line-strong bg-surface p-4" role="status" data-testid="kiosk-recent">
@@ -719,9 +846,11 @@ function RecentBanner({ recent, secondsLeft, tz, onCorrect }: { recent: Recent; 
       </span>
       <p className="min-w-0 flex-1 text-lg [overflow-wrap:anywhere]">
         Último registro: <strong>{s.title}</strong> · {recent.person.name} · {formatTime(recent.record.effectiveAt, tz)}
-        <span className="block text-base text-ink-muted">¿Te has equivocado? Puedes corregirlo durante {mmss(secondsLeft)}.</span>
+        <span className="block text-base text-ink-muted">
+          {online ? `¿Te has equivocado? Puedes corregirlo durante ${mmss(secondsLeft)}.` : 'Corregir necesita conexión: si te has equivocado, pide a un encargado que lo corrija desde la web.'}
+        </span>
       </p>
-      <Button size="lg" variant="secondary" icon="pencil" onClick={onCorrect}>
+      <Button size="lg" variant="secondary" icon="pencil" onClick={onCorrect} disabled={!online}>
         Corregir
       </Button>
     </div>
@@ -732,6 +861,8 @@ function KioskHome({
   ctx,
   today,
   readOnly,
+  online,
+  queued,
   onStart,
   onExit,
   onUnpair,
@@ -739,6 +870,8 @@ function KioskHome({
   ctx: KioskContext;
   today: TodayTasks;
   readOnly: boolean;
+  online: boolean;
+  queued: QueueItem[];
   onStart: (t: Target) => void;
   onExit: () => void;
   onUnpair: () => void;
@@ -761,6 +894,8 @@ function KioskHome({
   const nowMs = useNow();
   const [allAlerts, setAllAlerts] = useState(false);
   const shownAlerts = allAlerts ? today.alerts : today.alerts.slice(0, 4);
+  // 2C: lo anotado en esta tablet y aún sin enviar cuenta como «pendiente de enviar» (no como hecho).
+  const inQueue = pendingToday(queued, tz);
   return (
     <div className="space-y-7">
       <section aria-labelledby="khoy" className="flex flex-wrap items-center gap-4 rounded-3xl bg-brand-strong p-5 text-white dark:bg-[#0a2f33]">
@@ -777,6 +912,7 @@ function KioskHome({
           <p className="text-lg text-white/85">
             {summary.done} de {summary.total} hechas
             {(summary.doneWithAlert ?? 0) > 0 ? ` · ${summary.doneWithAlert} con alerta` : ''}
+            {inQueue.total > 0 ? ` · ${inQueue.total} ${inQueue.total === 1 ? 'registro pendiente' : 'registros pendientes'} de enviar desde esta tablet` : ''}
           </p>
         </div>
         <div className="font-display text-5xl font-extrabold tabular" aria-hidden="true">
@@ -815,7 +951,7 @@ function KioskHome({
                   onClick={() => onStart({ kind: 'form', type: 'enfriamiento', preset: { startRecordId: c.recordId } })}
                   type="enfriamiento"
                   title={`Terminar: ${c.product}`}
-                  subtitle={`Empezó ${startedAtText(c.startedAt, tz)} a ${formatTemp(c.startTemp)}`}
+                  subtitle={`Empezó ${startedAtText(c.startedAt, tz)} a ${formatTemp(c.startTemp)}${(c as { queued?: boolean }).queued ? ' · inicio pendiente de enviar' : ''}`}
                   extra={c.overdue ? `Han pasado ${c.maxMinutes} min o más: anota qué haces con el producto` : `Antes de las ${formatTime(c.deadline, tz)}: ${formatTemp(c.targetTemp)} o menos`}
                   alert={c.overdue}
                   due={c.overdue}
@@ -841,7 +977,7 @@ function KioskHome({
                   type="temperatura"
                   title={remeasureDue(t, nowMs) ? `Ya toca volver a medir: ${t.name}` : t.remeasure ? `Volver a medir: ${t.name}` : t.name}
                   due={remeasureDue(t, nowMs)}
-                  subtitle={`${t.done} de ${t.required} · ${formatRange(t.minTemp, t.maxTemp)}`}
+                  subtitle={`${t.done} de ${t.required} · ${formatRange(t.minTemp, t.maxTemp)}${inQueue.equipment(t.equipmentId) > 0 ? ` · ${inQueue.equipment(t.equipmentId)} pendiente${inQueue.equipment(t.equipmentId) === 1 ? '' : 's'} de enviar` : ''}`}
                   extra={
                     t.lastReading
                       ? `Última: ${formatTemp(t.lastReading.value)} (${formatTime(t.lastReading.at, tz)})${t.remeasure ? `, fuera de rango${t.remeasureFrom ? `. Vuelve a medir desde las ${formatTime(t.remeasureFrom, tz)}` : ''}` : ''}`
@@ -858,7 +994,7 @@ function KioskHome({
                   onClick={() => onStart({ kind: 'form', type: 'limpieza', preset: { cleaningPlanId: c.cleaningPlanId } })}
                   type="limpieza"
                   title={c.name}
-                  subtitle={c.partial ? `Parcial (${c.partial.done} de ${c.partial.total}): falta completarla` : c.frequency === 'daily' ? 'Limpieza pendiente' : periodDueText(c.frequency, c.dueDate, today.date)}
+                  subtitle={`${c.partial ? `Parcial (${c.partial.done} de ${c.partial.total}): falta completarla` : c.frequency === 'daily' ? 'Limpieza pendiente' : periodDueText(c.frequency, c.dueDate, today.date)}${inQueue.plan(c.cleaningPlanId) > 0 ? ' · pendiente de enviar' : ''}`}
                 />
               </li>
             ))}
@@ -869,7 +1005,7 @@ function KioskHome({
                   onClick={() => onStart({ kind: 'form', type: 'personalizado', preset: { templateId: c.templateId } })}
                   type="personalizado"
                   title={c.name}
-                  subtitle={c.required > 1 ? `${c.done} de ${c.required} hoy` : c.frequency === 'daily' || c.frequency === 'on_demand' ? 'Pendiente' : periodDueText(c.frequency, c.dueDate, today.date)}
+                  subtitle={`${c.required > 1 ? `${c.done} de ${c.required} hoy` : c.frequency === 'daily' || c.frequency === 'on_demand' ? 'Pendiente' : periodDueText(c.frequency, c.dueDate, today.date)}${inQueue.template(c.templateId) > 0 ? ' · pendiente de enviar' : ''}`}
                 />
               </li>
             ))}
@@ -957,12 +1093,17 @@ function KioskHome({
       </section>
       {/* 1.10: salir y desvincular piden la contraseña de un propietario o encargado (en el servidor). */}
       <div className="flex flex-wrap justify-between gap-3 border-t border-line pt-4 text-ink-muted">
-        <button type="button" onClick={onExit} className="inline-flex min-h-12 items-center gap-2 underline underline-offset-4">
+        <button type="button" onClick={onExit} disabled={!online} aria-describedby={!online ? 'kneedsnet' : undefined} className="inline-flex min-h-12 items-center gap-2 underline underline-offset-4 disabled:no-underline disabled:opacity-60">
           <Icon name="lock" size={18} /> Salir del modo cocina
         </button>
-        <button type="button" onClick={onUnpair} className="inline-flex min-h-12 items-center gap-2 underline underline-offset-4">
+        <button type="button" onClick={onUnpair} disabled={!online} aria-describedby={!online ? 'kneedsnet' : undefined} className="inline-flex min-h-12 items-center gap-2 underline underline-offset-4 disabled:no-underline disabled:opacity-60">
           <Icon name="lock" size={18} /> Desvincular esta tablet
         </button>
+        {!online ? (
+          <p id="kneedsnet" className="w-full text-base">
+            Salir, desvincular, desbloquear un PIN y corregir un registro necesitan conexión (los comprueba el servidor).
+          </p>
+        ) : null}
       </div>
     </div>
   );
@@ -1177,9 +1318,10 @@ function PinScreen({
   );
 }
 
-function PickEquipment({ ctx, today, onPick, onBack }: { ctx: KioskContext; today?: TodayTasks; onPick: (id: string) => void; onBack: () => void }) {
+function PickEquipment({ ctx, today, queued, onPick, onBack }: { ctx: KioskContext; today?: TodayTasks; queued: QueueItem[]; onPick: (id: string) => void; onBack: () => void }) {
   const list = ctx.equipment.filter((e) => e.type !== 'freidora');
   const tz = ctx.organization.timezone;
+  const inQueue = pendingToday(queued, tz);
   return (
     <section aria-labelledby="kpick">
       <BackButton onClick={onBack} />
@@ -1200,6 +1342,7 @@ function PickEquipment({ ctx, today, onPick, onBack }: { ctx: KioskContext; toda
                     {formatRange(e.minTemp, e.maxTemp)}
                     {t?.lastReading ? ` · última ${formatTemp(t.lastReading.value)} (${formatTime(t.lastReading.at, tz)})` : ''}
                   </span>
+                  {inQueue.equipment(e.id) > 0 ? <PendingChip n={inQueue.equipment(e.id)} /> : null}
                 </span>
                 {state ? (
                   <span
@@ -1251,7 +1394,7 @@ function TempScreen({
   const [actions, setActions] = useState<string[]>([]);
   const [other, setOther] = useState('');
   const eq = ctx.equipment.find((e) => e.id === eqId);
-  if (!eq) return <PickEquipment ctx={ctx} onBack={onBack} onPick={setEqId} />;
+  if (!eq) return <PickEquipment ctx={ctx} queued={[]} onBack={onBack} onPick={setEqId} />;
   const num = keypadToNumber(value);
   // Rango físico admitido (−60…300 °C): fuera de él no se evalúa «dentro/fuera de rango» y no se puede guardar.
   const valid = physicallyValidTemp(num);
@@ -1470,6 +1613,75 @@ function ResultScreen({
             Cambiar de persona
           </Button>
         ) : null}
+      </div>
+    </section>
+  );
+}
+
+function PendingChip({ n }: { n: number }) {
+  return (
+    <span className="mt-1 inline-flex items-center gap-1 rounded-full border border-warn/60 bg-warn-soft px-2.5 py-0.5 text-sm font-bold text-ink">
+      <Icon name="upload" size={14} /> {n === 1 ? '1 pendiente de enviar' : `${n} pendientes de enviar`}
+    </span>
+  );
+}
+
+/**
+ * 2C: registro guardado en la tablet sin conexión. NUNCA dice «Guardado» a secas: está en la tablet y
+ * se enviará al volver la conexión (con la hora a la que se anotó). Si el PIN no se pudo comprobar,
+ * lo dice: lo comprobará el servidor y, si no es correcto, el registro llegará sin firma.
+ */
+function QueuedScreen({
+  item,
+  person,
+  tz,
+  pending,
+  onContinue,
+  onSomeoneElse,
+  onShowQueue,
+}: {
+  item: QueueItem;
+  person: Person;
+  tz: string;
+  pending: number;
+  onContinue: () => void;
+  onSomeoneElse: () => void;
+  onShowQueue: () => void;
+}) {
+  const [until] = useState(() => Date.now() + RESULT_ALERT_MS);
+  const left = useSecondsLeft(until);
+  const done = useRef(onContinue);
+  useEffect(() => {
+    done.current = onContinue;
+  });
+  useEffect(() => {
+    if (left <= 0) done.current();
+  }, [left]);
+  return (
+    <section role="status" className="mx-auto max-w-xl py-6 text-center" data-testid="kiosk-queued">
+      <span className="mx-auto grid size-28 animate-pop place-items-center rounded-[2.5rem] bg-warn-solid text-white shadow-pop">
+        <Icon name="upload" size={64} strokeWidth={2.5} />
+      </span>
+      <h1 className="mt-5 text-4xl font-extrabold">Guardado en esta tablet</h1>
+      <p className="mt-2 text-2xl font-semibold">Se enviará al volver la conexión</p>
+      <p className="mt-4 text-2xl font-semibold [overflow-wrap:anywhere]">{item.summary}</p>
+      <p className="text-xl text-ink-muted">
+        Anotado a las {formatTime(item.recordedAt, tz)} por {person.name}
+      </p>
+      {person.hasPin && person.pinUnchecked ? (
+        <p className="mt-3 rounded-2xl bg-surface-2 p-3 text-lg">Sin conexión no se puede comprobar el PIN: lo comprobará el servidor al enviarlo. Si no es correcto, el registro llegará sin firma.</p>
+      ) : null}
+      <p className="mt-3 text-lg text-ink-muted">{pending === 1 ? 'Hay 1 registro sin enviar en esta tablet.' : `Hay ${pending} registros sin enviar en esta tablet.`}</p>
+      <div className="mt-7 grid gap-3">
+        <Button size="xl" icon={item.type === 'temperatura' ? 'thermometer' : 'home'} onClick={onContinue}>
+          {item.type === 'temperatura' ? 'Siguiente equipo' : 'Seguir'}
+        </Button>
+        <Button size="xl" variant="secondary" icon="list" onClick={onShowQueue}>
+          Ver los registros sin enviar
+        </Button>
+        <Button size="xl" variant="secondary" onClick={onSomeoneElse}>
+          Cambiar de persona
+        </Button>
       </div>
     </section>
   );

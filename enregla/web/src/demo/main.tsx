@@ -19,6 +19,7 @@ import { DEMO_EMAIL, DEMO_PASSWORD } from './server/seed';
 import { getDb } from './server/store';
 import { demoStorage } from './storage';
 import { initDownloads } from './downloads';
+import { demoOnline } from './offline';
 
 configurePlatform({
   fetch: demoFetch,
@@ -29,6 +30,7 @@ configurePlatform({
   canPrint: false,
   loginPrefill: { email: DEMO_EMAIL, password: DEMO_PASSWORD },
   notes: DEMO_NOTES,
+  online: demoOnline,
 });
 getDb();
 initDownloads();

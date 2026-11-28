@@ -355,6 +355,73 @@ describe.skipIf(!APP_URL)('rol real de la app (tercera evaluación)', () => {
     expect(Date.now() - p.created_at.getTime()).toBeLessThan(60_000);
   });
 
+  it('2C (0014): con el rol de la app no se puede atrasar un registro más allá de la ventana ni fijar ni cambiar su hora observada', async () => {
+    const o = await setupOwner(ctx, 'off-app@example.com');
+    const fridge = await firstEquipment(ctx, o.org.id, 'camara');
+    const data = JSON.stringify({ equipmentId: fridge.id, value: 2 });
+    type Row = { id: string; created_at: Date; effective_at: Date; observed_at: Date | null; offline_status: string | null; clock_skew_seconds: number | null; offline: boolean };
+    const ins = async (extra: string, vals: unknown[]) =>
+      (
+        await app.query<Row>(
+          `INSERT INTO records (organization_id, type, data, user_id, user_name, equipment_id${extra ? `, ${extra.split('=')[0]}` : ''})
+           VALUES ($1, 'temperatura', $2, $3, 'x', $4${extra ? `, ${extra.split('=')[1]}` : ''})
+           RETURNING id, created_at, effective_at, observed_at, offline_status, clock_skew_seconds, offline`,
+          [o.org.id, data, o.user.id, fridge.id, ...vals],
+        )
+      ).rows[0]!;
+    // (a) Hora observada fuera de la ventana: se guarda con la hora de recepción y marcado «fuera de plazo».
+    const late = await ins("offline, client_recorded_at, client_sent_at=true, now() - interval '3 days', now()", []);
+    expect(late.offline_status).toBe('late');
+    expect(late.observed_at).toBeNull();
+    expect(late.effective_at.getTime()).toBe(late.created_at.getTime());
+    // (b) Marcarlo «sin conexión» y además enviar la hora observada, el desfase, el estado y la fecha del
+    // hecho que interesan: la base de datos los recalcula (no se atrasa más allá de la ventana).
+    const forged = await ins(
+      "offline, client_recorded_at, client_sent_at, observed_at, offline_status, clock_skew_seconds, effective_at, created_at=true, now() - interval '30 hours', now() - interval '2 hours', now() - interval '30 hours', 'ok', 0, now() - interval '30 hours', now() - interval '30 hours'",
+      [],
+    );
+    expect(forged.offline_status).toBe('late');
+    expect(forged.observed_at).toBeNull();
+    expect(Date.now() - forged.created_at.getTime()).toBeLessThan(60_000);
+    expect(forged.effective_at.getTime()).toBe(forged.created_at.getTime());
+    expect(forged.clock_skew_seconds).toBeGreaterThan(2 * 3600 - 60);
+    // Dentro de la ventana sí se atrasa (riesgo residual documentado), pero queda marcado con las dos horas.
+    const inWin = await ins("offline, client_recorded_at, client_sent_at=true, now() - interval '23 hours', now()", []);
+    expect(inWin.offline_status).toBe('ok');
+    expect(inWin.offline).toBe(true);
+    expect(inWin.created_at.getTime() - inWin.effective_at.getTime()).toBeGreaterThan(22 * 3_600_000);
+    // Un registro normal no puede llevar hora observada ni marcas.
+    const normal = await ins("observed_at, offline_status=now() - interval '5 hours', 'ok'", []);
+    expect(normal).toMatchObject({ offline: false, observed_at: null, offline_status: null });
+    expect(normal.effective_at.getTime()).toBe(normal.created_at.getTime());
+    // (c) Cambiarla después: ni UPDATE (permiso) ni la ventana (ajuste del propietario).
+    await expect(app.query('UPDATE records SET observed_at = now() - interval \'2 days\' WHERE id = $1', [inWin.id])).rejects.toThrow(/permission denied/);
+    await expect(app.query('UPDATE records SET effective_at = now() - interval \'2 days\' WHERE id = $1', [inWin.id])).rejects.toThrow(/permission denied/);
+    await expect(app.query("UPDATE enregla_owner_settings SET value = '168' WHERE key = 'offline_window_hours'")).rejects.toThrow(/permission denied/);
+    await expect(app.query("INSERT INTO enregla_owner_settings (key, value) VALUES ('offline_window_hours_x', '168')")).rejects.toThrow(/permission denied/);
+    // Una corrección no puede ir «sin conexión» (no se atrasa la fecha de nada a través de ella).
+    await expect(
+      app.query(
+        `INSERT INTO records (organization_id, type, data, user_id, user_name, equipment_id, amends_record_id, amendment_reason, offline, client_recorded_at, client_sent_at)
+         VALUES ($1, 'temperatura', $2, $3, 'x', $4, $5, 'x', true, now() - interval '1 hour', now())`,
+        [o.org.id, data, o.user.id, fridge.id, inWin.id],
+      ),
+    ).rejects.toThrow(/corrección no se puede anotar sin conexión/);
+    // Firma sin verificar: nunca a nombre de nadie, y solo en registros de la tablet sin conexión.
+    await expect(
+      app.query(
+        `INSERT INTO records (organization_id, type, data, user_id, user_name, equipment_id, offline, client_recorded_at, client_sent_at, unverified_signature)
+         VALUES ($1, 'temperatura', $2, $3, 'x', $4, true, now() - interval '1 hour', now(), 'invalid_pin')`,
+        [o.org.id, data, o.user.id, fridge.id],
+      ),
+    ).rejects.toThrow(/firma sin verificar|check constraint/);
+    const sinFirma = await app.query(
+      `INSERT INTO records (organization_id, type, data, equipment_id, unverified_signature) VALUES ($1, 'temperatura', $2, $3, 'invalid_pin')`,
+      [o.org.id, data, fridge.id],
+    ).catch((e: Error) => e);
+    expect(String(sinFirma)).toMatch(/records_signer_check|check constraint/);
+  });
+
   it('R1: el rol de la app no ejecuta ninguna función salvo las suyas; PUBLIC, ninguna', async () => {
     const r = await sql<{ f: string; app: boolean; pub: boolean }>`
       SELECT p.oid::regprocedure::text AS f,
@@ -442,6 +509,12 @@ describe.skipIf(!ADMIN_URL || !APP_URL || !PG_TOOLS)('R1 / R10 restauración (ba
       await src.query(
         "WITH u AS (INSERT INTO users (email, name, password_hash, email_verified_at) VALUES ('r@example.com', 'R', 'hash', now()) RETURNING id), o AS (INSERT INTO organizations (name, business_type, timezone, trial_ends_at, public_menu_slug) VALUES ('Local R', 'bar', 'Europe/Madrid', now() + interval '14 days', 'local-r-restaurado') RETURNING id) INSERT INTO memberships (organization_id, user_id, role) SELECT o.id, u.id, 'owner' FROM o, u",
       );
+      // 2C: un registro anotado sin conexión (hora observada calculada por la base de datos al insertarlo).
+      await src.query(
+        "INSERT INTO records (organization_id, type, data, user_id, offline, client_recorded_at, client_sent_at) SELECT m.organization_id, 'plagas', '{\"result\":\"sin_indicios\"}', m.user_id, true, now() - interval '3 hours', now() - interval '20 minutes' FROM memberships m",
+      );
+      const offSrc = (await src.query('SELECT id, created_at, effective_at, observed_at, offline_status, clock_skew_seconds FROM records WHERE offline')).rows[0];
+      expect(offSrc.offline_status).toBe('ok');
       await src.query("INSERT INTO email_outbox (to_address, subject, body_text) VALUES ('x@example.com', 'Enlace', 'https://app/#token=secreto')").catch(() => undefined);
       await src.end();
       // Copia con el script real y el rol de copias (solo lectura).
@@ -530,7 +603,20 @@ describe.skipIf(!ADMIN_URL || !APP_URL || !PG_TOOLS)('R1 / R10 restauración (ba
         for (const [t, c] of [['equipment_config_history', 'name'], ['equipment_config_history', 'max_temp'], ['cleaning_plan_config_history', 'name'], ['custom_template_config_history', 'name'], ['custom_template_config_history', 'max_value']] as const) {
           expect(await col(t, c), `${t}.${c}`).toBe(false);
         }
+        // 2C (0014): el registro sin conexión se restaura con las mismas horas y marcas (no se recalcula
+        // con el reloj de la restauración), el trigger sigue activo y la app no puede cambiar nada de eso.
+        const offDst = (await chk.query('SELECT id, created_at, effective_at, observed_at, offline_status, clock_skew_seconds FROM records WHERE offline')).rows[0];
+        expect(offDst).toEqual(offSrc);
+        const trg = (await chk.query("SELECT tgenabled FROM pg_trigger WHERE tgname = 'records_offline_trg' AND tgrelid = 'public.records'::regclass")).rows[0];
+        expect(trg?.tgenabled).toBe('O');
+        expect((await chk.query("SELECT value FROM enregla_owner_settings WHERE key = 'offline_window_hours'")).rows[0]?.value).toBe('24');
+        for (const c of ['observed_at', 'offline', 'offline_status', 'clock_skew_seconds', 'client_recorded_at', 'unverified_signature', 'effective_at']) {
+          expect(await col('records', c), `records.${c}`).toBe(false);
+        }
+        expect(await priv(appRole, 'enregla_owner_settings', 'UPDATE')).toBe(false);
+        expect(await priv(appRole, 'enregla_owner_settings', 'INSERT')).toBe(false);
         const migs = (await chk.query<{ id: string }>('SELECT version AS id FROM schema_migrations ORDER BY version')).rows.map((r) => r.id);
+        expect(migs.some((m) => m.startsWith('0014'))).toBe(true);
         expect(migs.some((m) => m.startsWith('0012'))).toBe(true);
         const db = (await chk.query<{ tmp: boolean; create: boolean }>(
           "SELECT has_database_privilege('public', current_database(), 'TEMPORARY') AS tmp, has_database_privilege('public', current_database(), 'CREATE') AS create",

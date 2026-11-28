@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
-import { RECORD_TYPES, RECORD_TYPE_LABELS } from '@shared/schemas';
+import { RECORD_TYPES, RECORD_TYPE_LABELS, REFERENCE_DEFAULTS } from '@shared/schemas';
 import { useSearchParams } from 'react-router';
 import { orgApi, useCompliance, useOrgMutation, useToday, useVerificationPreview, useVerifications } from '@/api/queries';
 import { api, errorMessage } from '@/api/client';
@@ -8,6 +8,7 @@ import type { Compliance, MissingTask, RecordType, TodayTasks, Verification, Ver
 import { Dialog, useToast } from '@/components/ui/Overlay';
 import { ChoiceGroup, Textarea } from '@/components/ui/Form';
 import { useOrgContext } from '@/hooks/useOrgContext';
+import { useOnline } from '@/hooks/useOnline';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 import { remeasureDue, useNow } from '@/hooks/useNow';
 import { Button, LinkButton, buttonClasses } from '@/components/ui/Button';
@@ -20,6 +21,9 @@ import { DownloadButton } from '@/features/DownloadButton';
 import { periodDueText, startedAtText, plural, addDaysIso, formatLocalDate, formatLongDate, formatCompliance, formatRange, formatTemp, formatTime, localDateIn, relativeDays } from '@/lib/format';
 import { cn } from '@/lib/cn';
 import { storage } from '@/lib/storage';
+import { pendingOf, pendingToday, useQueueItems, withQueuedCoolings } from '@/features/offline/OfflineQueue';
+import { useWebQueue } from '@/features/offline/webQueue';
+import type { QueueItem } from '@/lib/offlineQueue';
 
 // ===========================================================================
 // HOY
@@ -28,6 +32,8 @@ export function TodayPage() {
   const { orgId, org, tz, path } = useOrgContext();
   useDocumentTitle('Hoy');
   const q = useToday(orgId);
+  // 2C: lo anotado en este dispositivo y aún sin enviar.
+  const queued = useQueueItems(useWebQueue(orgId));
   const [setupStep, setSetupStep] = useState(() => storage.getOnboarding(orgId));
   // Pendiente de eliminación: no se puede registrar, así que los accesos directos se muestran deshabilitados y explicados.
   const blocked = !!org.deletionScheduledAt;
@@ -105,7 +111,7 @@ export function TodayPage() {
       ) : q.isError ? (
         <ErrorState error={q.error} onRetry={() => void q.refetch()} title="No hemos podido cargar las tareas de hoy" />
       ) : (
-        <TodayContent data={q.data} tz={tz} />
+        <TodayContent data={withQueuedCoolings(q.data, queued, org.referenceValues ?? REFERENCE_DEFAULTS)!} tz={tz} queued={queued} />
       )}
     </>
   );
@@ -114,8 +120,10 @@ export function TodayPage() {
 /** «1 completada con una corrección posterior» / «3 completadas con una corrección posterior». */
 export const correctedLaterText = (n: number) => `${n} ${n === 1 ? 'completada' : 'completadas'} con una corrección posterior`;
 
-function TodayContent({ data, tz }: { data: TodayTasks; tz: string }) {
+function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queued: QueueItem[] }) {
   const { path } = useOrgContext();
+  const inQueue = pendingToday(queued, tz);
+  const sending = (n: number) => (n > 0 ? ` · ${n === 1 ? '1 pendiente' : `${n} pendientes`} de enviar` : '');
   const today = data.date;
   // Lo dado de alta (o reactivado) hoy se muestra aparte: no es exigible hasta mañana ni cuenta en el progreso.
   const counted = { temps: data.temperatures.filter((t) => t.countsToday !== false), clean: data.cleaning.filter((c) => c.countsToday !== false) };
@@ -187,6 +195,7 @@ function TodayContent({ data, tz }: { data: TodayTasks; tz: string }) {
         {subCard ? <SubscriptionCard notice={subCard} /> : null}
       </section>
 
+      <QueuedNotice items={queued} tz={tz} />
       <ReviewNotice review={data.review} />
 
       {coolings.length > 0 ? (
@@ -208,7 +217,7 @@ function TodayContent({ data, tz }: { data: TodayTasks; tz: string }) {
                 warn={c.overdue}
                 due={c.overdue}
                 dueLabel="Fuera de tiempo"
-                badge="En curso"
+                badge={(c as { queued?: boolean }).queued ? 'Pendiente de enviar' : 'En curso'}
               />
             ))}
           </ul>
@@ -284,7 +293,7 @@ function TodayContent({ data, tz }: { data: TodayTasks; tz: string }) {
                     type="temperatura"
                     due={remeasureDue(t, now)}
                     title={remeasureDue(t, now) ? `Ya toca volver a medir: ${t.name}` : t.remeasure ? `Volver a medir: ${t.name}` : t.name}
-                    detail={`${t.done} de ${t.required} ${t.required === 1 ? 'control' : 'controles'} · ${formatRange(t.minTemp, t.maxTemp)}`}
+                    detail={`${t.done} de ${t.required} ${t.required === 1 ? 'control' : 'controles'} · ${formatRange(t.minTemp, t.maxTemp)}${sending(inQueue.equipment(t.equipmentId))}`}
                     extra={
                       t.lastReading
                         ? t.remeasure
@@ -293,7 +302,7 @@ function TodayContent({ data, tz }: { data: TodayTasks; tz: string }) {
                         : undefined
                     }
                     warn={t.lastReading?.outOfRange}
-                    badge={t.remeasure ? 'Volver a medir' : 'Pendiente'}
+                    badge={t.remeasure ? 'Volver a medir' : inQueue.equipment(t.equipmentId) > 0 ? 'Pendiente de enviar' : 'Pendiente'}
                   />
                 ))}
                 {pendingClean.map((c) => (
@@ -302,7 +311,8 @@ function TodayContent({ data, tz }: { data: TodayTasks; tz: string }) {
                     to={path(`registrar/limpieza?plan=${c.cleaningPlanId}`)}
                     type="limpieza"
                     title={c.name}
-                    detail={c.frequency === 'daily' ? 'Limpieza de hoy' : periodDueText(c.frequency, c.dueDate, today)}
+                    detail={`${c.frequency === 'daily' ? 'Limpieza de hoy' : periodDueText(c.frequency, c.dueDate, today)}${sending(inQueue.plan(c.cleaningPlanId))}`}
+                    badge={inQueue.plan(c.cleaningPlanId) > 0 ? 'Pendiente de enviar' : 'Pendiente'}
                     extra={c.partial ? `Parcial (${c.partial.done} de ${c.partial.total}) ${startedAtText(c.partial.at, tz)}: falta completarla` : undefined}
                     warn={!!c.partial}
                   />
@@ -313,7 +323,8 @@ function TodayContent({ data, tz }: { data: TodayTasks; tz: string }) {
                     to={path(`registrar/personalizado?registro=${c.templateId}`)}
                     type="personalizado"
                     title={c.name}
-                    detail={c.frequency === 'daily' ? `${c.done} de ${c.required} ${c.required === 1 ? 'vez' : 'veces'} hoy` : periodDueText(c.frequency, c.dueDate, today)}
+                    detail={`${c.frequency === 'daily' ? `${c.done} de ${c.required} ${c.required === 1 ? 'vez' : 'veces'} hoy` : periodDueText(c.frequency, c.dueDate, today)}${sending(inQueue.template(c.templateId))}`}
+                    badge={inQueue.template(c.templateId) > 0 ? 'Pendiente de enviar' : 'Pendiente'}
                   />
                 ))}
               </ul>
@@ -432,7 +443,7 @@ function TaskCard({
   warn?: boolean;
   /** #14: ya ha llegado la hora de volver a medir (resaltado, sin notificación). */
   due?: boolean;
-  badge?: 'Pendiente' | 'Volver a medir' | 'Opcional hoy' | 'En curso' | 'Más adelante';
+  badge?: 'Pendiente' | 'Volver a medir' | 'Opcional hoy' | 'En curso' | 'Más adelante' | 'Pendiente de enviar';
   dueLabel?: string;
 }) {
   const { readOnly } = useOrgContext();
@@ -457,10 +468,10 @@ function TaskCard({
           <span
             className={cn(
               'mt-1 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-sm font-bold',
-              badge === 'Pendiente' || badge === 'En curso' ? 'bg-warn-soft text-warn' : badge === 'Volver a medir' ? 'bg-bad-soft text-bad' : 'bg-surface-2 text-ink-muted',
+              badge === 'Pendiente' || badge === 'En curso' ? 'bg-warn-soft text-warn' : badge === 'Pendiente de enviar' ? 'border border-warn/60 bg-warn-soft text-ink' : badge === 'Volver a medir' ? 'bg-bad-soft text-bad' : 'bg-surface-2 text-ink-muted',
             )}
           >
-            {badge === 'Volver a medir' ? <Icon name="refresh" size={14} /> : badge === 'En curso' ? <Icon name="clock" size={14} /> : null}
+            {badge === 'Volver a medir' ? <Icon name="refresh" size={14} /> : badge === 'En curso' ? <Icon name="clock" size={14} /> : badge === 'Pendiente de enviar' ? <Icon name="upload" size={14} /> : null}
             {badge}
           </span>
           {due ? (
@@ -475,9 +486,44 @@ function TaskCard({
   );
 }
 
+/**
+ * 2C: registros anotados en este dispositivo que aún no han llegado al servidor. Cuentan como
+ * «pendiente de enviar»: el cumplimiento del servidor no los incluye hasta que lleguen.
+ */
+function QueuedNotice({ items, tz }: { items: QueueItem[]; tz: string }) {
+  const { path } = useOrgContext();
+  const pending = pendingOf(items);
+  if (pending.length === 0) return null;
+  const errors = pending.filter((i) => i.status === 'error').length;
+  return (
+    <Callout
+      tone={errors > 0 ? 'bad' : 'warn'}
+      icon="upload"
+      title={pending.length === 1 ? '1 registro pendiente de enviar' : `${pending.length} registros pendientes de enviar`}
+      action={
+        <LinkButton to={path('pendientes')} size="md" variant="secondary" icon="list">
+          Ver la lista
+        </LinkButton>
+      }
+    >
+      <span data-testid="queued-notice">
+        Anotados sin conexión en este dispositivo{errors > 0 ? ` (${errors === 1 ? '1 no se ha podido enviar' : `${errors} no se han podido enviar`})` : ''}. No cuentan todavía en el cumplimiento: se enviarán solos al volver la conexión.
+      </span>
+      <ul className="mt-2 space-y-0.5 text-sm">
+        {pending.slice(-5).map((i) => (
+          <li key={i.id}>
+            • {i.summary} · {formatTime(i.recordedAt, tz)}
+          </li>
+        ))}
+      </ul>
+    </Callout>
+  );
+}
+
 /** Aviso en Hoy si la semana anterior no está marcada como revisada por el responsable (fase 2). */
 function ReviewNotice({ review }: { review: TodayTasks['review'] }) {
   const { path, readOnly } = useOrgContext();
+  const online = useOnline();
   if (!review || !review.due || review.verified) return null;
   return (
     <Callout
@@ -485,10 +531,14 @@ function ReviewNotice({ review }: { review: TodayTasks['review'] }) {
       icon="shield"
       title="La semana pasada está sin revisar"
       action={
-        readOnly ? undefined : (
+        readOnly ? undefined : online ? (
           <LinkButton to={`${path('informes')}?revisar=semana-pasada`} size="md" variant="secondary" icon="check">
             Revisar y marcar
           </LinkButton>
+        ) : (
+          <Button size="md" variant="secondary" icon="check" disabled title="Necesita conexión">
+            Revisar y marcar (necesita conexión)
+          </Button>
         )
       }
     >

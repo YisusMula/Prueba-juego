@@ -6,6 +6,7 @@
 import { DemoError } from './errors';
 import { resolve, runDemoMaintenance, type DemoResponse } from './routes';
 import { getDb, persist } from './store';
+import { demoOnline } from '../offline';
 
 /** Retardo simulado de red: lo justo para que se vean los estados de carga. */
 const LATENCY_MS = 120;
@@ -71,5 +72,7 @@ export async function demoFetch(input: string, init: RequestInit = {}): Promise<
       reject(signal.reason ?? new DOMException('Cancelado', 'AbortError'));
     });
   });
+  // «Simular sin conexión» (o la red caída de verdad): la petición falla como fetch sin red.
+  if (!demoOnline.get()) throw new TypeError('Failed to fetch');
   return toResponse(handle((init.method ?? 'GET').toUpperCase(), input, { headers: init.headers, body: init.body }));
 }

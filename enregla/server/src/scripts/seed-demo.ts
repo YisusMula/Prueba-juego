@@ -471,6 +471,39 @@ try {
       .execute();
   }
 
+  // 2C: registros de la tablet anotados SIN CONEXIÓN y enviados después (la base de datos calcula la
+  // hora observada a partir de la del dispositivo): uno en plazo que cuenta en su día (23:50 → 00:10),
+  // uno de hace más de 24 h (cuenta el día en que llegó) y uno con el reloj de la tablet 40 min atrasado.
+  const fridge = equipment.find((e) => e.type === 'camara') ?? equipment[0]!;
+  const ana = staff[0]!;
+  const offlineTemp = (value: number) =>
+    json({ equipmentId: fridge.id, equipmentName: fridge.name, value, minTemp: fridge.min_temp, maxTemp: fridge.max_temp, outOfRange: false, correctiveAction: null });
+  const offlineRows = [
+    { recorded: jsAt(addDays(today, -3), 23, 50), sent: jsAt(addDays(today, -2), 0, 10), received: jsAt(addDays(today, -2), 0, 10), value: 2.5 },
+    { recorded: jsAt(addDays(today, -6), 8, 40), sent: jsAt(addDays(today, -5), 14, 45), received: jsAt(addDays(today, -5), 14, 45), value: 3 },
+    // Reloj de la tablet 40 min atrasado: anotó a las 8:20 según ella (9:00 real) y lo envió a las 9:20 según ella (10:00 real).
+    { recorded: jsAt(addDays(today, -1), 8, 20), sent: jsAt(addDays(today, -1), 9, 20), received: jsAt(addDays(today, -1), 10, 0), value: 3.5 },
+  ].filter((r) => r.received.getTime() < Date.now());
+  for (const r of offlineRows) {
+    await db
+      .insertInto('records')
+      .values({
+        organization_id: org.id,
+        type: 'temperatura',
+        data: offlineTemp(r.value),
+        staff_id: ana.id,
+        staff_name: ana.name,
+        device_id: device.id,
+        equipment_id: fridge.id,
+        alert: false,
+        created_at: r.received,
+        offline: true,
+        client_recorded_at: r.recorded,
+        client_sent_at: r.sent,
+      })
+      .execute();
+  }
+
   // Fase 2: verificación del responsable de las semanas anteriores (la última semana queda sin revisar,
   // para que «Hoy» muestre el aviso).
   const thisMonday = addDays(today, 1 - isoWeekday(today));

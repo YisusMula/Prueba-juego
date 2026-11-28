@@ -2,7 +2,7 @@
  * Tareas de hoy, alertas y cumplimiento: la misma lógica que `server/src/modules/tasks/service.ts`,
  * sobre las tablas en memoria de la demo.
  */
-import { effectiveReferenceValues, esNumber, REMEASURE_ACTION, REMEASURE_MINUTES } from '@shared/schemas';
+import { effectiveReferenceValues, esNumber, REMEASURE_ACTION, REMEASURE_MINUTES, UNVERIFIED_SIGNATURE_LABELS, unverifiedRecordLabel } from '@shared/schemas';
 import type { AlertKind, Compliance, CustomFrequency, MissingTask, OpenCooling, TodayTasks, VerificationSnapshot } from '@/api/types';
 import type { DemoState, DOrg, DRecord, EquipmentState, PlanState, TemplateState } from './state';
 import { latestVersion } from './records';
@@ -228,6 +228,15 @@ function computeAlerts(live: DRecord[], startToday: number, endToday: number): T
   const todays = live.filter((r) => r.alert && r.type !== 'incidencia' && r.effectiveAt >= startToday && r.effectiveAt < endToday).sort(desc).slice(0, 50);
   const openIncidents = live.filter((r) => r.type === 'incidencia' && r.alert).sort(desc).slice(0, 50);
   const out: { kind: AlertKind; recordId: string; message: string; createdAt: string }[] = [];
+  // 2C: firma de la tablet no verificada al sincronizar (como el servidor): hasta que se corrija.
+  for (const r of live.filter((x) => x.unverifiedSignature).sort(desc).slice(0, 50)) {
+    out.push({
+      kind: 'firma_no_verificada',
+      recordId: r.id,
+      createdAt: iso(r.effectiveAt),
+      message: `${unverifiedRecordLabel(r.type)} anotado sin conexión con la firma sin verificar (${UNVERIFIED_SIGNATURE_LABELS[r.unverifiedSignature!]}): corrígelo indicando quién lo hizo`,
+    });
+  }
   for (const r of todays) {
     const d = r.data;
     const at = iso(r.effectiveAt);

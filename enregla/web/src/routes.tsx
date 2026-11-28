@@ -77,6 +77,7 @@ export const routes: RouteObject[] = [
               { path: 'hoy', element: page(appPages, 'TodayPage') },
               { path: 'registrar', element: page(() => import('@/pages/app/RecordPages'), 'RegisterHubPage') },
               { path: 'registrar/:type', element: page(() => import('@/pages/app/RecordPages'), 'RegisterTypePage') },
+              { path: 'pendientes', element: page(() => import('@/pages/app/RecordPages'), 'PendingPage') },
               { path: 'historial', element: page(() => import('@/pages/app/HistoryPages'), 'HistoryPage') },
               { path: 'historial/:recordId', element: page(() => import('@/pages/app/HistoryPages'), 'RecordDetailPage') },
               { path: 'alergenos', element: page(() => import('@/pages/app/Allergens'), 'AllergensPage') },

@@ -36,6 +36,7 @@ export type AuditEvent =
   | 'staff.pin_failed'
   | 'staff.pin_locked'
   | 'staff.pin_unlocked'
+  | 'record.signature_unverified'
   | 'report.generated'
   | 'billing.checkout_started'
   | 'billing.subscription_updated'

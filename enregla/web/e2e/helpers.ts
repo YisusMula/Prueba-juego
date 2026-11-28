@@ -79,6 +79,7 @@ export const test = base.extend<{ consoleGuard: void }>({
         if (m.type() !== 'error') return;
         const t = m.text();
         if (/Failed to load resource: the server responded with a status of (4\d\d|502|503)/.test(t)) return; // 502/503: errores de Stripe que la web debe mostrar (se simulan en la e2e)
+        if (/Failed to load resource: net::ERR_INTERNET_DISCONNECTED/.test(t)) return; // 2C: peticiones sin conexión (context.setOffline), esperadas
         problems.push(`console: ${t}`);
       });
       await use();

@@ -1,5 +1,5 @@
 import type { RecordRow } from '../../db/types.js';
-import { COOKING_PROCESS_LABELS, RECEPTION_CATEGORY_LABELS, recordCorrector, recordSignature, type CookingProcess, type ReceptionCategory, type RecordType } from '../../schemas/index.js';
+import { CLOCK_SKEW_WARN_SECONDS, COOKING_PROCESS_LABELS, offlineNote, UNVERIFIED_SIGNATURE_LABELS, unverifiedSignatureNote, RECEPTION_CATEGORY_LABELS, recordCorrector, recordSignature, type CookingProcess, type ReceptionCategory, type RecordType } from '../../schemas/index.js';
 import { formatDateTimeEs } from '../../lib/dates.js';
 
 export type ReportRecord = Omit<RecordRow, 'seq'> & {
@@ -34,10 +34,19 @@ const range = (min: unknown, max: unknown): string => {
   if (a) return `mín. ${a} °C`;
   return '—';
 };
-type SignerRow = Pick<RecordRow, 'staff_name' | 'user_name' | 'device_id' | 'amends_record_id'>;
+type SignerRow = Pick<RecordRow, 'staff_name' | 'user_name' | 'device_id' | 'amends_record_id'> & { unverified_signature?: RecordRow['unverified_signature'] };
 /** Firma: «Ana Martín (anotado por Laura Gil)» si un usuario lo anotó en la web para un empleado. */
 export const signer = (r: SignerRow): string =>
-  recordSignature({ staffName: r.staff_name, userName: r.user_name, deviceId: r.device_id, isAmendment: r.amends_record_id != null });
+  recordSignature({ staffName: r.staff_name, userName: r.user_name, deviceId: r.device_id, isAmendment: r.amends_record_id != null, unverified: r.unverified_signature != null });
+
+/** 2C: nota de un registro anotado sin conexión (null si se guardó con conexión). */
+export function offlineText(r: Partial<Pick<RecordRow, 'offline' | 'offline_status' | 'observed_at' | 'client_recorded_at' | 'clock_skew_seconds'>> & Pick<RecordRow, 'created_at'>, tz: string): string | null {
+  if (!r.offline || !r.offline_status || !r.client_recorded_at) return null;
+  return offlineNote(
+    { status: r.offline_status, observedAt: r.observed_at ?? null, deviceRecordedAt: r.client_recorded_at, receivedAt: r.created_at, clockSkewSeconds: r.clock_skew_seconds ?? 0 },
+    tz,
+  );
+}
 /** Autor de una corrección: quien la hizo (nunca el firmante del original). */
 export const corrector = (r: Pick<RecordRow, 'staff_name' | 'user_name'>): string => recordCorrector({ staffName: r.staff_name, userName: r.user_name });
 
@@ -46,6 +55,10 @@ const signerChanged = (r: ReportRecord): boolean => r.amends_record_id != null &
 
 export function notes(r: ReportRecord, tz = 'UTC'): string {
   const parts: string[] = [];
+  // 2C: anotado sin conexión (hora del dispositivo y de recepción) y firma no verificada al sincronizar.
+  const off = offlineText(r, tz);
+  if (off) parts.push(off);
+  if (r.unverified_signature) parts.push(unverifiedSignatureNote(r.unverified_signature));
   // 1.12: una lectura fuera de rango cuenta como control hecho, pero «con alerta» (también en el PDF).
   if (r.type === 'temperatura' && r.alert && !r.amended_by) parts.push('Hecho con alerta: lectura fuera de rango');
   if (r.amends_record_id) {
@@ -370,6 +383,16 @@ export const CSV_HEADERS = [
   // Evaluación de la fase 2: huevo fresco (cocinado) y motivo de un enfriamiento que empieza por debajo de 60 °C.
   'huevo_fresco',
   'motivo_inicio_enfriamiento',
+  // 2C: registros anotados sin conexión (horas del dispositivo, hora observada y marcas).
+  'anotado_sin_conexion',
+  'hora_anotada_dispositivo',
+  'hora_envio_dispositivo',
+  'hora_observada',
+  'estado_sin_conexion',
+  'desfase_reloj_s',
+  'reloj_desajustado',
+  'firma_no_verificada',
+  'nota_sin_conexion',
 ];
 
 export function csvRow(r: ReportRecord, tz: string): string[] {
@@ -440,6 +463,15 @@ export function csvRow(r: ReportRecord, tz: string): string[] {
     detalle_personalizado: r.type === 'personalizado' ? customDetail(d).replace(/−/g, '-') : '',
     huevo_fresco: r.type === 'cocinado' ? (d.freshEgg ? 'sí' : 'no') : '',
     motivo_inicio_enfriamiento: r.type === 'enfriamiento' && d.belowStartReference ? str(d.startReason) : '',
+    anotado_sin_conexion: r.offline ? 'sí' : 'no',
+    hora_anotada_dispositivo: r.offline && r.client_recorded_at ? formatDateTimeEs(r.client_recorded_at, tz) : '',
+    hora_envio_dispositivo: r.offline && r.client_sent_at ? formatDateTimeEs(r.client_sent_at, tz) : '',
+    hora_observada: r.observed_at ? formatDateTimeEs(r.observed_at, tz) : '',
+    estado_sin_conexion: r.offline ? ({ ok: 'en plazo', late: 'fuera de plazo', inconsistent: 'hora incoherente' } as const)[r.offline_status ?? 'ok'] : '',
+    desfase_reloj_s: r.offline && r.clock_skew_seconds != null ? String(r.clock_skew_seconds) : '',
+    reloj_desajustado: r.offline ? (Math.abs(r.clock_skew_seconds ?? 0) > CLOCK_SKEW_WARN_SECONDS ? 'sí' : 'no') : '',
+    firma_no_verificada: r.unverified_signature ? UNVERIFIED_SIGNATURE_LABELS[r.unverified_signature] : '',
+    nota_sin_conexion: offlineText(r, tz) ?? '',
   };
   return CSV_HEADERS.map((h) => row[h] ?? '');
 }

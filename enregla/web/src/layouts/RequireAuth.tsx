@@ -3,6 +3,7 @@ import { useAccount } from '@/api/queries';
 import { isApiError } from '@/api/client';
 import { ErrorState } from '@/components/ui/Feedback';
 import { storage } from '@/lib/storage';
+import { forgetWebUser } from '@/lib/offlineCache';
 import { loginPath } from '@/lib/redirect';
 import { PageLoader } from './PageLoader';
 
@@ -13,6 +14,7 @@ export function RequireAuth() {
   if (account.isError) {
     if (isApiError(account.error) && account.error.code === 'UNAUTHENTICATED') {
       storage.setSessionHint(false);
+      void forgetWebUser();
       return <Navigate to={loginPath(location.pathname + location.search)} replace />;
     }
     return (

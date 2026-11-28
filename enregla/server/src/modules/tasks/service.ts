@@ -1,7 +1,7 @@
 import { sql } from 'kysely';
 import type { DB } from '../../db/index.js';
 import type { CleaningPlan, Organization } from '../../db/types.js';
-import { effectiveReferenceValues, esNumber, REMEASURE_ACTION, REMEASURE_MINUTES } from '../../schemas/index.js';
+import { effectiveReferenceValues, esNumber, REMEASURE_ACTION, REMEASURE_MINUTES, UNVERIFIED_SIGNATURE_LABELS, unverifiedRecordLabel, type RecordType } from '../../schemas/index.js';
 import { latestVersion } from '../records/service.js';
 import { addDays, dayOfMonth, eachDay, isoWeekday, localDate, startOfIsoWeek, startOfMonth } from '../../lib/dates.js';
 
@@ -61,7 +61,8 @@ export interface AlertItem {
     | 'enfriamiento_fuera_de_criterio'
     | 'enfriamiento_sin_cerrar'
     | 'registro_personalizado_no_conforme'
-    | 'registro_personalizado_vencido';
+    | 'registro_personalizado_vencido'
+    | 'firma_no_verificada';
   /** Registro al que lleva (en `registro_personalizado_vencido`, la plantilla). */
   recordId: string;
   message: string;
@@ -489,7 +490,27 @@ async function computeAlerts(db: DB, org: Organization, today: string): Promise<
     .orderBy('r.effective_at', 'desc')
     .limit(50)
     .execute();
+  // 2C: registros de la tablet anotados sin conexión cuyo PIN no se pudo verificar al sincronizar (sin
+  // firmante). Siguen en Hoy, sea del día que sea, hasta que un responsable los corrija indicando quién
+  // los hizo (la corrección los sustituye).
+  const unverified = await db
+    .selectFrom('records as r')
+    .select(['r.id', 'r.type', 'r.effective_at', 'r.unverified_signature'])
+    .where('r.organization_id', '=', org.id)
+    .where('r.unverified_signature', 'is not', null)
+    .where(NOT_SUPERSEDED)
+    .orderBy('r.effective_at', 'desc')
+    .limit(50)
+    .execute();
   const out: AlertItem[] = [];
+  for (const r of unverified) {
+    out.push({
+      kind: 'firma_no_verificada',
+      recordId: r.id,
+      createdAt: r.effective_at.toISOString(),
+      message: `${unverifiedRecordLabel(r.type as RecordType)} anotado sin conexión con la firma sin verificar (${UNVERIFIED_SIGNATURE_LABELS[r.unverified_signature!]}): corrígelo indicando quién lo hizo`,
+    });
+  }
   for (const r of todays) {
     const d = r.data;
     const at = r.effective_at.toISOString();

@@ -79,6 +79,7 @@ export const ALERT_LABELS: Record<AlertKind, string> = {
   enfriamiento_sin_cerrar: 'Enfriamiento sin cerrar a tiempo',
   registro_personalizado_no_conforme: 'Control no conforme',
   registro_personalizado_vencido: 'Control periódico vencido',
+  firma_no_verificada: 'Firma no verificada al sincronizar',
 };
 
 /** «Todo correcto (3 de 3)» / «No conforme (2 de 3)» / «0,4 mg/l» / «Sí»: resultado de un registro personalizado. */
@@ -167,7 +168,7 @@ export function recordSummary(r: AppRecord): { title: string; detail: string } {
  * En una corrección, quien figura como autor del hecho (quién corrigió: `corrector`).
  */
 export function signer(r: AppRecord): string {
-  return r.signature ?? recordSignature({ staffName: r.staff?.name ?? null, userName: r.user?.name ?? null, deviceId: r.deviceId, isAmendment: r.amendsRecordId != null });
+  return r.signature ?? recordSignature({ staffName: r.staff?.name ?? null, userName: r.user?.name ?? null, deviceId: r.deviceId, isAmendment: r.amendsRecordId != null, unverified: r.signatureUnverified != null });
 }
 
 /** Quién hizo una corrección: el usuario (web) o el empleado (tablet); nunca el firmante del original. */

@@ -1,7 +1,7 @@
 import type { CleaningPlan, CustomTemplate, Equipment, Organization, RecordRow, Staff, Verification } from '../db/types.js';
 import type { Role } from '../db/types.js';
 import { subscriptionView } from './billing/status.js';
-import { effectiveReferenceValues, recordCorrector, recordSignature, sanitaryRegistryLooksValid } from '../schemas/index.js';
+import { CLOCK_SKEW_WARN_SECONDS, effectiveReferenceValues, recordCorrector, recordSignature, sanitaryRegistryLooksValid } from '../schemas/index.js';
 
 export function orgView(o: Organization, role: Role) {
   return {
@@ -115,6 +115,21 @@ export function cleaningPlanView(p: CleaningPlan) {
   };
 }
 
+export function offlineView(r: Pick<RecordRow, 'offline' | 'offline_status' | 'observed_at' | 'client_recorded_at' | 'client_sent_at' | 'clock_skew_seconds' | 'created_at'>) {
+  if (!r.offline || !r.offline_status || !r.client_recorded_at || !r.client_sent_at) return null;
+  return {
+    /** 'ok' | 'late' (anotado hace más de la ventana: cuenta en la fecha de recepción) | 'inconsistent'. */
+    status: r.offline_status,
+    /** Hora observada (la del hecho) con status 'ok'; null si no. */
+    observedAt: r.observed_at?.toISOString() ?? null,
+    deviceRecordedAt: r.client_recorded_at.toISOString(),
+    deviceSentAt: r.client_sent_at.toISOString(),
+    receivedAt: r.created_at.toISOString(),
+    clockSkewSeconds: r.clock_skew_seconds ?? 0,
+    clockSkewed: Math.abs(r.clock_skew_seconds ?? 0) > CLOCK_SKEW_WARN_SECONDS,
+  };
+}
+
 export function recordView(r: RecordRow & { amended_by?: string | null }) {
   return {
     id: r.id,
@@ -124,7 +139,7 @@ export function recordView(r: RecordRow & { amended_by?: string | null }) {
     user: r.user_id ? { id: r.user_id, name: r.user_name } : null,
     deviceId: r.device_id,
     /** Firma legible (NUEVO): «Ana Martín (anotado por Laura Gil)» si un usuario lo anotó para un empleado. */
-    signature: recordSignature({ staffName: r.staff_name, userName: r.user_name, deviceId: r.device_id, isAmendment: r.amends_record_id != null }),
+    signature: recordSignature({ staffName: r.staff_name, userName: r.user_name, deviceId: r.device_id, isAmendment: r.amends_record_id != null, unverified: r.unverified_signature != null }),
     /** En una corrección (NUEVO): quién la hizo (el usuario en la web; el empleado en la tablet). */
     correctedBy: r.amends_record_id ? recordCorrector({ staffName: r.staff_name, userName: r.user_name }) : null,
     alert: r.alert,
@@ -135,5 +150,9 @@ export function recordView(r: RecordRow & { amended_by?: string | null }) {
     effectiveAt: r.effective_at.toISOString(),
     /** Hora real de inserción (en una enmienda, cuándo se enmendó). */
     createdAt: r.created_at.toISOString(),
+    /** NUEVO (2C): anotado sin conexión (null si se guardó con conexión). */
+    offline: offlineView(r),
+    /** NUEVO (2C): la tablet lo anotó sin conexión y el PIN no se pudo verificar al sincronizar (sin firmante). */
+    signatureUnverified: r.unverified_signature ?? null,
   };
 }

@@ -14,6 +14,12 @@ import { cn } from '@/lib/cn';
 import { PageLoader } from './PageLoader';
 import { SubscriptionBanner } from '@/features/SubscriptionBanner';
 import { APP_NAME } from '@/config/brand';
+import { useOnline } from '@/hooks/useOnline';
+import { forgetWebUser } from '@/lib/offlineCache';
+import { Callout } from '@/components/ui/Feedback';
+import { useOptionalToast as useToast } from '@/components/ui/Overlay';
+import { PendingIndicator, syncResultMessage, useQueueItems, useQueueSync } from '@/features/offline/OfflineQueue';
+import { pendingForUser, useWebQueue, webSender } from '@/features/offline/webQueue';
 
 type NavItem = { to: string; label: string; icon: IconName; end?: boolean };
 
@@ -37,13 +43,27 @@ const MOBILE_NAV: NavItem[] = [
 function useLogout() {
   const qc = useQueryClient();
   const navigate = useNavigate();
+  const account = useAccount();
   return async () => {
+    // 2C: registros anotados sin conexión que aún no se han enviado se quedan en el dispositivo, ligados
+    // a esta cuenta: se enviarán cuando vuelva a entrar ella (nunca con la sesión de otra persona).
+    const uid = account.data?.user.id;
+    const pending = uid ? await pendingForUser(uid) : 0;
+    if (
+      pending > 0 &&
+      !window.confirm(
+        `Hay ${pending === 1 ? '1 registro anotado sin conexión que aún no se ha enviado' : `${pending} registros anotados sin conexión que aún no se han enviado`}. Se quedarán en este dispositivo y se enviarán cuando vuelvas a entrar con tu cuenta. ¿Cerrar sesión igualmente?`,
+      )
+    )
+      return;
     try {
       await api.post('/api/auth/logout');
     } catch {
       // aunque falle, se limpia el estado local
     }
     storage.setSessionHint(false);
+    // Fuera las copias de datos para trabajar sin conexión (la cola, no).
+    await forgetWebUser();
     qc.clear();
     navigate('/entrar?salida=1', { replace: true });
   };
@@ -126,6 +146,7 @@ function Sidebar() {
         <Logo />
       </Link>
       <OrgSwitcher />
+      <QueueIndicator className="mt-3" />
       <nav aria-label="Principal" className="mt-5 flex-1 space-y-1">
         {NAV.map((item) => (
           <NavLink
@@ -162,6 +183,21 @@ function Sidebar() {
   );
 }
 
+/** 2C: «3 sin enviar» siempre visible mientras haya registros en la cola de este dispositivo. */
+function QueueIndicator({ className, compact }: { className?: string; compact?: boolean }) {
+  const { orgId, path } = useOrgContext();
+  const navigate = useNavigate();
+  const items = useQueueItems(useWebQueue(orgId));
+  return (
+    <div className={cn('empty:hidden', className)}>
+      <PendingIndicator items={items} compact={compact} onClick={() => navigate(path('pendientes'))} />
+    </div>
+  );
+}
+
+/** Rutas que funcionan sin conexión: Hoy, Registrar y la lista de pendientes. */
+const OFFLINE_OK = /\/(hoy|registrar(\/[^/]+)?|pendientes)\/?$/;
+
 function MobileTopBar() {
   return (
     <header className="sticky top-[var(--app-top,0px)] z-30 flex items-center gap-2 border-b border-line bg-paper/95 px-3 py-2 backdrop-blur lg:hidden">
@@ -169,6 +205,7 @@ function MobileTopBar() {
       <div className="min-w-0 flex-1">
         <OrgSwitcher compact />
       </div>
+      <QueueIndicator compact />
       <Link to="/cocina" className="grid size-12 shrink-0 place-items-center rounded-xl hover:bg-surface-2" aria-label="Modo cocina" title="Modo cocina">
         <Icon name="chef" size={24} />
       </Link>
@@ -221,6 +258,17 @@ export function OrgLayout() {
   const { orgId = '' } = useParams();
   const org = useOrg(orgId);
   const location = useLocation();
+  const online = useOnline();
+  const toast = useToast();
+  const qc = useQueryClient();
+  // 2C: la cola de este usuario en este local se envía sola al volver la conexión.
+  const queue = useWebQueue(org.data?.id ?? '');
+  const sender = useMemo(() => (org.data ? webSender(org.data.id) : null), [org.data]);
+  useQueueSync(queue, sender, (r) => {
+    const m = syncResultMessage(r);
+    if (m) toast.show(m.text, m.tone);
+    if (r.sent > 0) void qc.invalidateQueries({ queryKey: ['org', orgId] });
+  });
 
   useEffect(() => {
     if (org.data) storage.setLastOrg(org.data.id);
@@ -255,6 +303,7 @@ export function OrgLayout() {
   }
 
   const printView = location.pathname.endsWith('/imprimir');
+  const offlineLocked = !online && !OFFLINE_OK.test(location.pathname);
   if (printView) {
     return (
       <OrgContext.Provider value={ctx}>
@@ -273,7 +322,22 @@ export function OrgLayout() {
           <MobileTopBar />
           <SubscriptionBanner />
           <main id="main" tabIndex={-1} className="mx-auto w-full max-w-5xl flex-1 px-4 pt-5 pb-28 outline-none sm:px-6 lg:px-10 lg:pt-9 lg:pb-12">
-            <Outlet />
+            {offlineLocked ? (
+              <>
+                <Callout tone="warn" icon="wifiOff" title="Esta sección necesita conexión" className="mb-5" live="polite">
+                  Sin conexión no se pueden hacer correcciones, verificaciones, ajustes, informes ni cambios de facturación (los comprueba el servidor). Puedes seguir anotando registros en{' '}
+                  <Link to={ctx.path('registrar')} className="font-semibold underline underline-offset-4">
+                    Registrar
+                  </Link>
+                  : se guardan en este dispositivo y se envían al volver la conexión.
+                </Callout>
+                <fieldset disabled className="min-w-0">
+                  <Outlet />
+                </fieldset>
+              </>
+            ) : (
+              <Outlet />
+            )}
           </main>
         </div>
       </div>

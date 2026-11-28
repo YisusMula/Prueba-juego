@@ -10,7 +10,8 @@ import { audit } from '../../lib/audit.js';
 import { sha256 } from '../../lib/crypto.js';
 import { isWritable } from '../billing/status.js';
 import { computeToday } from '../tasks/service.js';
-import { createRecord } from '../records/service.js';
+import { createRecord, parseOfflineMeta } from '../records/service.js';
+import type { UnverifiedSignature } from '../../db/types.js';
 import { customTemplateView, recordView } from '../views.js';
 import { idempotencyKey, withIdempotency } from '../records/idempotency.js';
 
@@ -171,6 +172,8 @@ export async function kioskRoutes(app: FastifyInstance): Promise<void> {
     const ctx = deviceCtx(req);
     if (!isWritable(ctx.org)) throw readOnly();
     const body = parse(S.kioskRecordBody, req.body);
+    // 2C: registro anotado sin conexión y enviado desde la cola de la tablet.
+    const offline = parseOfflineMeta(req.body);
     const key = idempotencyKey(req);
     const staff = await db
       .selectFrom('staff')
@@ -179,19 +182,56 @@ export async function kioskRoutes(app: FastifyInstance): Promise<void> {
       .where('organization_id', '=', ctx.org.id)
       .executeTakeFirst();
     if (!staff) throw notFound('Miembro del personal');
-    if (!staff.active) throw new AppError(400, 'VALIDATION_ERROR', 'Ese miembro del personal está desactivado', [{ path: 'staffId', message: 'Ese miembro del personal está desactivado' }]);
-
-    if (staff.pin_hash) {
-      if (!body.pin) throw new AppError(401, 'PIN_REQUIRED', 'Introduce tu PIN');
-      await verifyPinWithReservation(ctx, staff.id, staff.pin_hash, body.pin, req.ip);
+    /**
+     * Sin conexión la tablet no puede comprobar el PIN: lo verifica el servidor al sincronizar, con los
+     * mismos contadores y bloqueos. Si no se puede verificar (PIN incorrecto, persona bloqueada o
+     * desactivada, PIN no enviado), el registro NO se descarta: se guarda SIN firmante y con alerta en
+     * Hoy, nunca a nombre de la persona elegida.
+     */
+    let unverified: UnverifiedSignature | null = null;
+    if (!staff.active) {
+      if (!offline) throw new AppError(400, 'VALIDATION_ERROR', 'Ese miembro del personal está desactivado', [{ path: 'staffId', message: 'Ese miembro del personal está desactivado' }]);
+      unverified = 'inactive';
+    } else if (staff.pin_hash) {
+      if (!body.pin) {
+        if (!offline) throw new AppError(401, 'PIN_REQUIRED', 'Introduce tu PIN');
+        unverified = 'pin_required';
+      } else if (offline && staff.pin_locked_until && staff.pin_locked_until.getTime() > Date.now()) {
+        unverified = 'locked';
+      } else {
+        try {
+          await verifyPinWithReservation(ctx, staff.id, staff.pin_hash, body.pin, req.ip);
+        } catch (err) {
+          // Al sincronizar, un PIN erróneo (también el que provoca el bloqueo o supera el tope de la
+          // tablet) deja el registro sin firma; ha contado como fallo igual que siempre.
+          if (!offline || !(err instanceof AppError) || !['INVALID_PIN', 'PIN_LOCKED', 'RATE_LIMITED'].includes(err.code)) throw err;
+          unverified = 'invalid_pin';
+        }
+      }
     }
 
     await enforce(rateLimiter, `records:device:${ctx.deviceId}`, config.rateLimits.recordCreateDevice, 'Demasiados registros seguidos desde este dispositivo. Espera un minuto.');
     // El PIN no forma parte de la huella: un reintento con el mismo registro es la misma petición.
     const { pin: _pin, ...payload } = body;
     const { record, replayed } = await withIdempotency(db, { orgId: ctx.org.id, key, scope: 'kiosk', payload }, (tx) =>
-      createRecord(tx, ctx.org, { userId: null, userName: null, staffId: staff.id, deviceId: ctx.deviceId }, body.type, body.data, undefined, { now: app.deps.now() }),
+      createRecord(
+        tx,
+        ctx.org,
+        { userId: null, userName: null, staffId: unverified ? null : staff.id, deviceId: ctx.deviceId },
+        body.type,
+        body.data,
+        undefined,
+        { now: app.deps.now(), offline, unverifiedSignature: unverified },
+      ),
     );
+    if (unverified && !replayed) {
+      await audit(db, {
+        event: 'record.signature_unverified',
+        organizationId: ctx.org.id,
+        ip: req.ip,
+        metadata: { recordId: record.id, deviceId: ctx.deviceId, claimedStaffId: staff.id, reason: unverified },
+      });
+    }
     if (replayed) reply.header('Idempotent-Replayed', 'true');
     return reply.status(replayed ? 200 : 201).send({ record: recordView(record) });
   });

@@ -326,7 +326,7 @@ async function walkthrough(label, opts) {
     await expect(f.getByRole('button', { name: 'Informe PDF' })).toHaveCount(0);
     await f.getByRole('button', { name: 'Ver vista previa del CSV' }).click();
     await expect(f.getByTestId('csv-preview')).toContainText('temperatura');
-    await expect(f.getByTestId('csv-preview')).toContainText(/filas y 63 columnas/);
+    await expect(f.getByTestId('csv-preview')).toContainText(/filas y 72 columnas/);
     await f.getByRole('button', { name: 'Ver el PDF de ejemplo' }).click();
     await expect(f.getByText(/PDF de ejemplo con los datos iniciales de la demo/).filter({ visible: true }).first()).toBeVisible();
     const img = f.getByTestId('pdf-preview').getByRole('img');
@@ -438,6 +438,27 @@ async function walkthrough(label, opts) {
     await f.getByRole('button', { name: 'Guardar' }).click();
     await expect(f.getByTestId('kiosk-result')).toContainText('Hecho');
     await s.check('cocina');
+  });
+
+  await step('sin conexión (simulada): la tablet guarda en el dispositivo y envía al reconectar; el registro llega marcado', async () => {
+    await goFace(s, 'Modo cocina');
+    await f.getByTestId('demo-offline-toggle').click();
+    await expect(f.getByTestId('kiosk-offline')).toContainText('se guarda en esta tablet');
+    await f.getByRole('button', { name: /Luis Pérez/ }).click();
+    await f.getByRole('button', { name: 'Temperatura', exact: true }).click();
+    await f.getByRole('button', { name: /Cámara de verduras/ }).click();
+    await f.getByRole('button', { name: '3', exact: true }).click();
+    await f.getByRole('button', { name: 'Guardar' }).click();
+    await expect(f.getByTestId('kiosk-queued')).toContainText('Guardado en esta tablet');
+    await expect(f.getByTestId('kiosk-queued')).toContainText('Se enviará al volver la conexión');
+    await expect(f.getByTestId('offline-pending')).toContainText('1 sin enviar');
+    await f.getByTestId('demo-offline-toggle').click();
+    await expect(f.getByTestId('offline-pending')).toHaveCount(0, { timeout: 10_000 });
+    await expect(f.getByText(/Enviado 1 registro anotado sin conexión/)).toBeVisible();
+    await goFace(s, 'Panel del dueño');
+    await nav(s, 'Historial');
+    await expect(f.getByText('Sin conexión', { exact: true }).filter({ visible: true }).first()).toBeVisible();
+    await s.check('sin conexión');
   });
 
   await step('PIN bloqueado a los 5 fallos', async () => {

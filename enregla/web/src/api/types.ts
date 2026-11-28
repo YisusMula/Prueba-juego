@@ -3,7 +3,7 @@
  * se importan directamente de `@shared/schemas` (enregla/server/src/schemas) para usar
  * exactamente las mismas reglas que el servidor.
  */
-import type { AllergenId, CookingProcess, CustomFrequency, CustomKind, ReceptionCategory, RecordType, ReferenceValues, SuggestedTemplate, VerificationKind } from '@shared/schemas';
+import type { AllergenId, CookingProcess, CustomFrequency, CustomKind, OfflineStatus, ReceptionCategory, RecordType, ReferenceValues, SuggestedTemplate, UnverifiedSignatureReason, VerificationKind } from '@shared/schemas';
 import type { BUSINESS_TYPES, EQUIPMENT_TYPES } from '@shared/schemas';
 
 export type { AllergenId, ReceptionCategory, RecordType, ReferenceValues, CustomKind, CustomFrequency };
@@ -356,6 +356,20 @@ type RecordBase = {
   effectiveAt: string;
   /** Hora real de inserción (en una enmienda: cuándo se corrigió). */
   createdAt: string;
+  /** 2C: anotado sin conexión y enviado después desde la cola del dispositivo (null si no). */
+  offline?: RecordOffline | null;
+  /** 2C: la tablet lo anotó sin conexión y el PIN no se pudo verificar al sincronizar (sin firmante). */
+  signatureUnverified?: UnverifiedSignatureReason | null;
+};
+
+export type RecordOffline = {
+  status: OfflineStatus;
+  observedAt: string | null;
+  deviceRecordedAt: string;
+  deviceSentAt: string;
+  receivedAt: string;
+  clockSkewSeconds: number;
+  clockSkewed: boolean;
 };
 
 export type AppRecord = {
@@ -402,7 +416,8 @@ export type AlertKind =
   | 'enfriamiento_fuera_de_criterio'
   | 'enfriamiento_sin_cerrar'
   | 'registro_personalizado_no_conforme'
-  | 'registro_personalizado_vencido';
+  | 'registro_personalizado_vencido'
+  | 'firma_no_verificada';
 
 export type TodayTasks = {
   date: string;

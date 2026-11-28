@@ -13,7 +13,7 @@ import type {
 } from '@/api/types';
 import type { DDevice, DDish, DemoState, DEquipment, DOrg, DPlan, DRecord, DStaff, DSupplier, DTemplate, DVerification } from './state';
 import { iso } from './time';
-import { effectiveReferenceValues, recordCorrector, recordSignature, sanitaryRegistryLooksValid } from '@shared/schemas';
+import { CLOCK_SKEW_WARN_SECONDS, effectiveReferenceValues, recordCorrector, recordSignature, sanitaryRegistryLooksValid } from '@shared/schemas';
 import type { CustomTemplate, ReferenceValues, Verification } from '@/api/types';
 
 export function isWritable(org: DOrg, now = Date.now()): boolean {
@@ -177,7 +177,7 @@ export function recordView(db: DemoState, r: DRecord): AppRecord {
     staff: r.staffId ? { id: r.staffId, name: r.staffName ?? '' } : null,
     user: r.userId ? { id: r.userId, name: r.userName ?? '' } : null,
     deviceId: r.deviceId,
-    signature: recordSignature({ staffName: r.staffName, userName: r.userName, deviceId: r.deviceId, isAmendment: r.amendsRecordId != null }),
+    signature: recordSignature({ staffName: r.staffName, userName: r.userName, deviceId: r.deviceId, isAmendment: r.amendsRecordId != null, unverified: !!r.unverifiedSignature }),
     correctedBy: r.amendsRecordId ? recordCorrector({ staffName: r.staffName, userName: r.userName }) : null,
     alert: r.alert,
     amendsRecordId: r.amendsRecordId,
@@ -185,5 +185,17 @@ export function recordView(db: DemoState, r: DRecord): AppRecord {
     amendedByRecordId: amendedBy(db, r),
     effectiveAt: iso(r.effectiveAt),
     createdAt: iso(r.createdAt),
+    offline: r.offline
+      ? {
+          status: r.offline.status,
+          observedAt: r.offline.observedAt != null ? iso(r.offline.observedAt) : null,
+          deviceRecordedAt: iso(r.offline.recordedAt),
+          deviceSentAt: iso(r.offline.sentAt),
+          receivedAt: iso(r.createdAt),
+          clockSkewSeconds: r.offline.skewSeconds,
+          clockSkewed: Math.abs(r.offline.skewSeconds) > CLOCK_SKEW_WARN_SECONDS,
+        }
+      : null,
+    signatureUnverified: r.unverifiedSignature ?? null,
   } as AppRecord;
 }

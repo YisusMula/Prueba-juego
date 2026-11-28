@@ -10,7 +10,7 @@ import type { DemoState, DOrg, DRecord, DUser } from './state';
 import { badRequest, conflict, DemoError, forbidden, idParam, invalidToken, notFound, parse, readOnly, unauthenticated, validationError } from './errors';
 import { newDeviceToken, newSlug, uuid } from './ids';
 import { createOrganization } from './orgs';
-import { createRecord } from './records';
+import { createRecord, parseOfflineMeta } from './records';
 import { computeCompliance, computeToday, periodSnapshot } from './tasks';
 import { dayStart, diffDays, iso, addDays, isoWeekday, localDate, startOfMonth } from './time';
 import { cleaningPlanView, customTemplateView, deviceView, dishView, equipmentView, isWritable, orgView, recordView, staffView, subscriptionView, supplierView, verificationView } from './views';
@@ -197,6 +197,14 @@ export function reportRecords(db: DemoState, org: DOrg, from: string, to: string
         amends_signer: previous ? (previous.staffName ?? previous.userName) : null,
         closed_by: closer?.id ?? null,
         closed_at: closer ? new Date(closer.createdAt) : null,
+        // 2C (como las columnas de 0014).
+        offline: !!r.offline,
+        client_recorded_at: r.offline ? new Date(r.offline.recordedAt) : null,
+        client_sent_at: r.offline ? new Date(r.offline.sentAt) : null,
+        observed_at: r.offline?.observedAt != null ? new Date(r.offline.observedAt) : null,
+        clock_skew_seconds: r.offline ? r.offline.skewSeconds : null,
+        offline_status: r.offline?.status ?? null,
+        unverified_signature: r.unverifiedSignature ?? null,
       };
     });
 }
@@ -1002,8 +1010,9 @@ route('GET', `${ORG}/records/:recordId`, (db, req) => {
 route('POST', `${ORG}/records`, (db, req) => {
   const c = requireWritable(orgCtx(db, req));
   const b = parse(S.createRecordBody, req.body);
+  const offline = parseOfflineMeta(req.body);
   return withIdempotency(db, req, c.org.id, 'records', b, () =>
-    createRecord(db, c.org, { userId: c.user.id, userName: c.user.name, staffId: b.staffId ?? null, deviceId: null }, b.type, b.data),
+    createRecord(db, c.org, { userId: c.user.id, userName: c.user.name, staffId: b.staffId ?? null, deviceId: null }, b.type, b.data, undefined, Date.now(), { offline }),
   );
 });
 route('POST', `${ORG}/records/:recordId/amendments`, (db, req) => {
@@ -1188,14 +1197,33 @@ route('POST', '/api/kiosk/records', (db, req) => {
   const ctx = deviceCtx(db, req);
   if (!isWritable(ctx.org)) throw readOnly();
   const b = parse(S.kioskRecordBody, req.body);
-  const staff = kioskStaff(db, ctx.org, b.staffId);
-  if (staff.pin) {
-    if (!b.pin) throw new DemoError(401, 'PIN_REQUIRED', 'Introduce tu PIN');
-    verifyPin(db, ctx, staff.id, b.pin);
+  const offline = parseOfflineMeta(req.body);
+  // 2C (como el servidor): sin conexión el PIN se verifica al sincronizar; si no se puede verificar,
+  // el registro se guarda SIN firmante (nunca a nombre de la persona elegida) y con alerta en Hoy.
+  let unverified: DRecord['unverifiedSignature'] = null;
+  const staff = db.staff.find((s) => s.id === b.staffId && s.orgId === ctx.org.id);
+  if (!staff) throw notFound('Miembro del personal');
+  if (!staff.active) {
+    if (!offline) throw validationError('staffId', 'Ese miembro del personal está desactivado');
+    unverified = 'inactive';
+  } else if (staff.pin) {
+    if (!b.pin) {
+      if (!offline) throw new DemoError(401, 'PIN_REQUIRED', 'Introduce tu PIN');
+      unverified = 'pin_required';
+    } else if (offline && staff.lockedUntil && staff.lockedUntil > Date.now()) {
+      unverified = 'locked';
+    } else {
+      try {
+        verifyPin(db, ctx, staff.id, b.pin);
+      } catch (err) {
+        if (!offline || !(err instanceof DemoError) || !['INVALID_PIN', 'PIN_LOCKED', 'RATE_LIMITED'].includes(err.code)) throw err;
+        unverified = 'invalid_pin';
+      }
+    }
   }
   const { pin: _pin, ...payload } = b;
   return withIdempotency(db, req, ctx.org.id, 'kiosk', payload, () =>
-    createRecord(db, ctx.org, { userId: null, userName: null, staffId: staff.id, deviceId: ctx.device.id }, b.type, b.data),
+    createRecord(db, ctx.org, { userId: null, userName: null, staffId: unverified ? null : staff.id, deviceId: ctx.device.id }, b.type, b.data, undefined, Date.now(), { offline, unverifiedSignature: unverified }),
   );
 });
 

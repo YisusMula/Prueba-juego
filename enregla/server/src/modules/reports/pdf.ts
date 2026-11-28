@@ -134,6 +134,28 @@ export interface PdfSummary {
   daysWithGaps: number;
   daysEvaluated: number;
   missingDays: { date: string; items: PdfMissingItem[] }[];
+  /** 2C: registros del periodo anotados sin conexión y sus marcas. */
+  offline?: OfflineSummary;
+}
+
+export interface OfflineSummary {
+  total: number;
+  late: number;
+  inconsistent: number;
+  skewed: number;
+  unverified: number;
+}
+
+/** «3 (1 fuera de plazo, 1 con el reloj del dispositivo desajustado)» / «Ninguno». */
+export function offlineSummaryText(o: OfflineSummary | undefined): string {
+  if (!o || o.total === 0) return 'Ninguno';
+  const flags = [
+    o.late ? `${o.late} anotado${o.late === 1 ? '' : 's'} hace más del plazo (cuenta${o.late === 1 ? '' : 'n'} en la fecha de recepción)` : null,
+    o.inconsistent ? `${o.inconsistent} con la hora del dispositivo incoherente` : null,
+    o.skewed ? `${o.skewed} con el reloj del dispositivo desajustado` : null,
+    o.unverified ? `${o.unverified} con la firma sin verificar` : null,
+  ].filter(Boolean);
+  return `${o.total}${flags.length ? ` (${flags.join(', ')})` : ''}; cada uno lleva en Notas la hora a la que se anotó y la de recepción`;
 }
 
 export interface PdfVerification {
@@ -380,6 +402,7 @@ export function createReportPdf(input: PdfInput, onError: (err: unknown) => void
         ],
         ['Enfriamientos sin cerrar (pasado el tiempo máximo)', String(sm.openCoolings ?? 0)],
         ['Incidencias del periodo que siguen abiertas', String(sm.openIncidents)],
+        ['Registros anotados sin conexión (enviados después desde el dispositivo)', offlineSummaryText(sm.offline)],
         [
           'Días con tareas sin registrar',
           sm.daysWithGaps === 0 ? `Ninguno (de ${sm.daysEvaluated} día(s) evaluados)` : `${sm.daysWithGaps} de ${sm.daysEvaluated} día(s) evaluados (detalle en «Tareas sin registrar», al final)`,

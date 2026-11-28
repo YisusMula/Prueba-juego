@@ -172,7 +172,7 @@ Cómo usarla en el cliente:
    - Un error (400/402/404/429…) **no consume** la clave: corrige y reintenta con la misma o con otra.
 4. Tras un éxito, descarta la clave. Nueva acción del usuario = nueva clave.
 
-Las claves son únicas **por local** y se conservan **7 días**; en el kiosko el PIN no forma parte de la comparación del cuerpo. Sin cabecera, el comportamiento es el de siempre (cada petición crea un registro).
+Las claves son únicas **por local** y se conservan **7 días**; en el kiosko el PIN no forma parte de la comparación del cuerpo, ni (2C) los campos de la cola sin conexión `offline`, `clientRecordedAt` y `clientSentAt` (§27). Sin cabecera, el comportamiento es el de siempre (cada petición crea un registro).
 
 ---
 
@@ -769,7 +769,7 @@ Misma respuesta que `GET /api/orgs/{orgId}/tasks/today`.
 Cuerpo: `{ staffId: uuid; pin: string }` → `200 { staff: { id, name, hasPin } }`. Comprueba el PIN **al identificarse** en la tablet, antes de registrar nada, con los **mismos contadores atómicos** de fallos y bloqueo que el alta (5 fallos → 429 `PIN_LOCKED` 15 min; nunca se comprueban más de 5 PIN erróneos por ventana aunque lleguen en ráfaga) y los mismos límites por dispositivo (30 intentos / 15 min; 20 erróneos / 15 min). Errores: 401 `PIN_REQUIRED` (pin vacío), 401 `INVALID_PIN`, 429 `PIN_LOCKED`/`RATE_LIMITED`, 404, 400 (personal desactivado), 401 `UNAUTHENTICATED` (dispositivo revocado). Para personal sin PIN responde 200 directamente. El alta (`POST /records`) **sigue exigiendo y verificando** el PIN.
 
 ### POST `/api/kiosk/records`
-Cuerpo: `{ staffId: uuid; pin?: string; type: RecordType; data: <entrada del tipo> }` → `201 { record: Record }` (`user: null`, `deviceId` del dispositivo). Admite `Idempotency-Key` (§1.7; muy recomendable en la tablet, que reintenta con mala cobertura): una repetición devuelve `200` con el mismo registro.
+Cuerpo: `{ staffId: uuid; pin?: string; type: RecordType; data: <entrada del tipo>; offline?; clientRecordedAt?; clientSentAt? }` (los tres últimos: cola sin conexión, §27) → `201 { record: Record }` (`user: null`, `deviceId` del dispositivo). Admite `Idempotency-Key` (§1.7; muy recomendable en la tablet, que reintenta con mala cobertura): una repetición devuelve `200` con el mismo registro.
 - Si el miembro tiene PIN: sin `pin` → 401 `PIN_REQUIRED`; incorrecto → 401 `INVALID_PIN`; al 5.º fallo consecutivo → 429 `PIN_LOCKED` durante 15 min (`Retry-After`). El límite es estricto incluso con peticiones simultáneas (nunca se comprueban más de 5 PIN erróneos por ventana). Un encargado puede desbloquear con `POST /staff/{id}/unlock` o cambiando el PIN.
 - Por dispositivo: más de 20 PIN erróneos en 15 min (sumando todas las personas) → 429 `RATE_LIMITED` también para PIN correctos hasta que pase la ventana; más de 120 registros/min → 429 `RATE_LIMITED`.
 - 404 si `staffId` (u otros ids del `data`) no son del local; 400 si está desactivado o los datos no son válidos; 402 `READ_ONLY` si la suscripción no está activa.
@@ -1037,3 +1037,79 @@ La base de datos (trigger de `records`, 0012) además exige:
 - Las tareas semanales cuya semana termina en el mes siguiente se cumplen con un registro de cualquier día de esa semana también en el informe del mes en que tocaban (antes podían salir como «No consta»).
 - `PATCH /api/orgs/{id}` rechaza con 400 `VALIDATION_ERROR` (`path: referenceValues.cookingEggMinTemp`) una referencia de cocinado con huevo fresco menor que la de cocinado.
 - Base de datos (migración `0013`): un registro sin `user_id` insertado con el rol de la app guarda `user_name = NULL` (sin «anotado por» de texto libre).
+
+## 27. Fase 2, bloque B (2C): funcionar sin conexión (migración `0014`)
+
+La tablet y la web guardan en el dispositivo lo que se anota sin conexión y lo envían al volver la conexión. Todo lo que llega de la cola se valida en el servidor como cualquier otra petición (sesión y CSRF en la web, token en la tablet, local, PIN, solo lectura, límites). La API no cambia para quien no envía `offline`.
+
+### 27.1 Alta desde la cola: `POST /api/orgs/{orgId}/records` y `POST /api/kiosk/records`
+
+Campos nuevos en el mismo cuerpo (opcionales):
+
+```ts
+{
+  offline?: boolean;          // true = enviado desde la cola sin conexión del dispositivo
+  clientRecordedAt?: string;  // ISO 8601 con zona: hora del DISPOSITIVO al anotarlo (obligatoria con offline: true)
+  clientSentAt?: string;      // ISO 8601 con zona: hora del DISPOSITIVO al enviarlo, en CADA intento (obligatoria con offline: true)
+}
+```
+
+- Fechas fuera de 2020–2100 o mal formadas → 400 `VALIDATION_ERROR` (`path: clientRecordedAt` / `clientSentAt`). Sin `offline: true`, las horas del dispositivo se **ignoran**.
+- `createdAt` sigue siendo la hora del servidor al recibirlo (la pone la base de datos). La base de datos calcula el desfase del reloj del dispositivo (`skew = createdAt − clientSentAt`) y la hora observada `clientRecordedAt + skew`, y fija `effectiveAt` con estas reglas (trigger `records_offline_trg`):
+  - entre `createdAt − ventana` y `createdAt + 2 min` → `status: 'ok'`, `effectiveAt` = hora observada (como mucho `createdAt`): una lectura de las 23:50 enviada a las 00:10 cuenta en su día;
+  - anterior a la ventana → `status: 'late'`: el registro **se guarda** con `effectiveAt = createdAt` (cuenta el día en que llegó) y la nota «anotado sin conexión hace más de N h (fuera de plazo); el dispositivo indicaba …»;
+  - posterior a `createdAt + 2 min` (el dispositivo dice que lo anotó después de enviarlo) → `status: 'inconsistent'`, `effectiveAt = createdAt`.
+  - La ventana es de **24 h** por defecto; la fija el propietario del servicio (`enregla_owner_settings.offline_window_hours`, 1–168), no la app ni la petición.
+  - Con más de 5 min de desfase (`|clockSkewSeconds| > 300`) se marca «reloj del dispositivo desajustado».
+- Las **correcciones no se envían sin conexión**: `offline: true` en `/amendments` → 400 (`path: offline`).
+- Lo que dependía de «ahora» al preparar el registro usa la hora observada: el fin de un enfriamiento (`endedAt`, `minutes`, `overTime`) y la fecha de hoy para la caducidad.
+- **Cierre de un enfriamiento iniciado sin conexión**: la cola espera a que el inicio llegue y envía el cierre con el `startRecordId` que devolvió el servidor (en orden FIFO). El servidor no admite referencias locales.
+
+**Orden `(effectiveAt, seq)`** (§10). Un registro anotado sin conexión se ordena por su fecha del hecho (la hora observada) y, a igual hora, por orden de llegada (`seq`): en el historial, el PDF y el CSV aparece en su sitio del día aunque llegara después. Una **corrección** comparte `effectiveAt` con su original y siempre tiene un `seq` mayor, así que sigue saliendo justo después del original, también si el original vino de la cola (las correcciones necesitan conexión, nunca van en la cola). En un **enfriamiento**, el inicio y el cierre llevan cada uno su hora observada; la cola envía siempre el inicio antes que el cierre (FIFO) y los minutos se cuentan entre las dos horas observadas (si por relojes de dispositivos distintos el cierre quedara antes que el inicio, cuenta 0 min y no «fuera de tiempo»: el desfase de cada reloj se ve en las notas). Lo que llega después de que un responsable verificara el periodo figura en el PDF como «añadido después de la verificación» (se compara con `createdAt`).
+
+### 27.2 Idempotencia (§1.7)
+
+`offline`, `clientRecordedAt` y `clientSentAt` **no forman parte** de la huella del cuerpo (la hora de envío cambia en cada reintento): un reintento de la cola con la misma `Idempotency-Key` responde `200` con el mismo registro, también si el primer intento se hizo «con conexión» y su respuesta se perdió (en ese caso el registro se queda como estaba: sin marca de sin conexión).
+
+### 27.3 Firma en la tablet sin conexión (`POST /api/kiosk/records` con `offline: true`)
+
+La tablet no guarda PIN ni verificadores de PIN. Sin conexión, la persona se elige de la lista guardada y teclea su PIN; el PIN viaja en la cola (solo hasta el envío) y el **servidor** lo verifica al sincronizar, contando los fallos para el bloqueo como siempre. Si no se puede verificar, el registro **no se descarta**: se guarda **sin firmante** (`staff: null`, `user: null`), nunca a nombre de la persona elegida, con `signatureUnverified`:
+
+| `signatureUnverified` | Cuándo |
+|---|---|
+| `invalid_pin` | PIN incorrecto (también el que provoca el bloqueo o supera el tope de PIN erróneos de la tablet) |
+| `locked` | la persona tenía el PIN bloqueado (no se comprueba) |
+| `inactive` | la persona está desactivada |
+| `pin_required` | la persona tiene PIN y no se envió |
+
+`signature` es «Firma no verificada al sincronizar», Hoy muestra la alerta `firma_no_verificada` (sea del día que sea) hasta que un responsable lo **corrija** desde la web indicando quién lo hizo (`POST /records/{id}/amendments` con `staffId`), y la auditoría guarda `record.signature_unverified` (con la persona elegida en `claimedStaffId`, solo en la auditoría). Sin `offline: true`, el comportamiento es el de siempre (401 `INVALID_PIN`, 429 `PIN_LOCKED`, 400 desactivado). Personal sin PIN: se firma con su nombre como siempre. Una persona de otro local → 404.
+
+### 27.4 `Record` (todas las respuestas de registros)
+
+```ts
+offline: null | {
+  status: 'ok' | 'late' | 'inconsistent';
+  observedAt: string | null;      // hora observada (con 'ok'); = effectiveAt
+  deviceRecordedAt: string;       // lo que decía el dispositivo al anotarlo
+  deviceSentAt: string;           // lo que decía al enviarlo
+  receivedAt: string;             // = createdAt
+  clockSkewSeconds: number;       // createdAt − deviceSentAt (positivo: reloj del dispositivo atrasado)
+  clockSkewed: boolean;           // |clockSkewSeconds| > 300
+};
+signatureUnverified: null | 'invalid_pin' | 'locked' | 'inactive' | 'pin_required';
+```
+
+`offlineNote`, `offlineBadge`, `unverifiedSignatureNote` y `recordSignature` (`schemas`) generan el mismo texto en la app, el PDF y el CSV: «Anotado sin conexión a las 23:50 del 28/11/2026 · recibido a las 00:10 del 29/11/2026», con «· reloj del dispositivo desajustado (12 min atrasado)» si procede.
+
+### 27.5 Hoy, informes y límites
+
+- `GET /tasks/today` (web y tablet): alerta nueva `firma_no_verificada`. En el servidor solo cuenta lo que ha llegado; los dispositivos enseñan aparte lo que tienen en su cola como «pendiente de enviar».
+- PDF: «Notas» de cada registro con la nota de sin conexión y de firma no verificada; en el resumen, «Registros anotados sin conexión (enviados después desde el dispositivo)» con cuántos fuera de plazo, con la hora incoherente, con el reloj desajustado y con la firma sin verificar.
+- CSV: nueve columnas nuevas al final: `anotado_sin_conexion`, `hora_anotada_dispositivo`, `hora_envio_dispositivo`, `hora_observada`, `estado_sin_conexion` (`en plazo` / `fuera de plazo` / `hora incoherente`), `desfase_reloj_s`, `reloj_desajustado`, `firma_no_verificada`, `nota_sin_conexion` (72 en total).
+- Límites (§1.6), sin cambios: 120 altas/min por usuario y local (web) o por dispositivo (tablet) y 600 peticiones/min por tablet. Una sincronización de 100 registros seguidos tras horas sin conexión pasa; lo que exceda espera el `Retry-After` (la cola lo respeta) y los abusos se siguen frenando. Un PIN correcto no consume el tope de PIN erróneos de la tablet. La cola de cada dispositivo admite **500** registros pendientes (aviso desde 400).
+
+### 27.6 Cliente (SPA y tablet)
+
+- La cola es del dispositivo (IndexedDB; en memoria si no está disponible) y tiene dueño: `kiosk:<local>` o `web:<usuario>:<local>`. En la web nunca se envía con la sesión de otro usuario; si la sesión caduca, espera al siguiente inicio de sesión del **mismo** usuario. Al cerrar sesión con registros pendientes se avisa (se quedan en el dispositivo, ligados a esa cuenta).
+- Sin conexión funcionan Hoy, Registrar (todos los tipos) y la lista de pendientes. Correcciones (tablet y web), verificación del responsable, salir o desvincular la tablet, desbloquear un PIN, ajustes, informes y facturación necesitan conexión y se muestran deshabilitados con la explicación.
+- El service worker solo guarda la app (nunca respuestas de `/api`); la app guarda aparte, con lista blanca, lo que necesitan Hoy y los formularios (ver `web/src/lib/offlineCache.ts`).

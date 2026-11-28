@@ -2,6 +2,8 @@ import { api } from '@/api/client';
 import type { KioskCorrectionReason } from '@shared/schemas';
 import type { AppRecord, KioskContext, RecordType, TodayTasks } from '@/api/types';
 
+export type OfflineMeta = { offline: true; clientRecordedAt: string; clientSentAt: string };
+
 /**
  * Cliente del modo cocina. El token del dispositivo viaja SOLO en la cabecera
  * Authorization (nunca en la URL) y no se registra en consola.
@@ -12,7 +14,8 @@ export const kioskApi = {
   context: (token: string) => api.get<KioskContext>('/api/kiosk/context', auth(token)),
   today: (token: string) => api.get<TodayTasks>('/api/kiosk/tasks/today', auth(token)),
   /** `idempotencyKey`: la misma en todos los reintentos del mismo registro (cola con mala cobertura). */
-  createRecord: (token: string, body: { staffId: string; pin?: string; type: RecordType; data: unknown }, idempotencyKey?: string) =>
+  /** 2C: desde la cola sin conexión, con `offline`, `clientRecordedAt` y `clientSentAt` (hora del dispositivo). */
+  createRecord: (token: string, body: { staffId: string; pin?: string; type: RecordType; data: unknown } & Partial<OfflineMeta>, idempotencyKey?: string) =>
     api.post<{ record: AppRecord }>('/api/kiosk/records', body, { ...auth(token), idempotencyKey }).then((r) => r.record),
   /** Comprueba el PIN al identificarse (mismos bloqueos que el alta). */
   verifyPin: (token: string, body: { staffId: string; pin: string }) =>

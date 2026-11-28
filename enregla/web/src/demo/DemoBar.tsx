@@ -8,6 +8,7 @@ import type { createMemoryRouter } from 'react-router';
 import { Icon, type IconName } from '@/components/icons/Icon';
 import { cn } from '@/lib/cn';
 import { pairDemoKiosk, publicMenuPath } from './actions';
+import { demoOnline, setSimulatedOffline } from './offline';
 
 type Router = ReturnType<typeof createMemoryRouter>;
 type Face = 'portada' | 'panel' | 'cocina' | 'carta';
@@ -34,6 +35,7 @@ export function DemoBar({ router, onReset }: { router: Router; onReset: () => vo
     () => router.state.location.pathname,
   );
   const [confirming, setConfirming] = useState(false);
+  const online = useSyncExternalStore(demoOnline.subscribe, demoOnline.get);
   const [status, setStatus] = useState('');
 
   // Altura de la barra → --app-top (cabeceras fijas de la app) y margen superior del contenido.
@@ -100,6 +102,24 @@ export function DemoBar({ router, onReset }: { router: Router; onReset: () => vo
             </button>
           ))}
         </nav>
+        <button
+          type="button"
+          onClick={() => {
+            setSimulatedOffline(online);
+            setStatus(online ? 'Sin conexión simulada: lo que registres se guarda en el dispositivo.' : 'Conexión recuperada: se envía lo pendiente.');
+          }}
+          aria-pressed={!online}
+          aria-label="Simular sin conexión"
+          title={online ? 'Simular sin conexión' : 'Volver a conectar'}
+          data-testid="demo-offline-toggle"
+          className={cn(
+            'flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[0.8125rem] font-bold',
+            online ? 'text-ink hover:bg-surface-2' : 'bg-ink text-paper',
+          )}
+        >
+          <Icon name="wifiOff" size={16} />
+          <span className="hidden sm:inline">{online ? 'Simular sin conexión' : 'Volver a conectar'}</span>
+        </button>
         <button
           type="button"
           onClick={() => setConfirming((c) => !c)}

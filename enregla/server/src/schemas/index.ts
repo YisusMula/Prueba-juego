@@ -13,8 +13,10 @@ export * from './es.js';
 export * from './password-policy.js';
 export * from './references.js';
 export * from './establishment.js';
+export * from './offline.js';
 import { referenceValuesBody } from './references.js';
 import { establishmentFields, VERIFICATION_KINDS } from './establishment.js';
+import { UNVERIFIED_SIGNATURE_TEXT } from './offline.js';
 
 /** Longitudes máximas de los textos (las mismas en el formulario y en el servidor). */
 export const LIMITS = {
@@ -775,6 +777,7 @@ export const AUDIT_EVENT_LABELS: Record<string, string> = {
   'staff.pin_failed': 'PIN incorrecto en la cocina',
   'staff.pin_locked': 'PIN bloqueado por intentos fallidos',
   'staff.pin_unlocked': 'PIN desbloqueado por un responsable',
+  'record.signature_unverified': 'Registro sin conexión guardado sin firma (PIN no verificado al sincronizar)',
   'db.org_billing_changed': 'Cambio en la facturación del local (registrado por la base de datos)',
   'report.generated': 'Informe descargado',
   'public_menu.updated': 'Carta pública cambiada',
@@ -898,6 +901,8 @@ export interface SignatureInput {
   userName: string | null;
   deviceId?: string | null;
   isAmendment?: boolean;
+  /** 2C: la tablet lo anotó sin conexión y el servidor no pudo verificar el PIN al sincronizar. */
+  unverified?: boolean;
 }
 
 /**
@@ -906,6 +911,8 @@ export interface SignatureInput {
  * la tablet, el empleado (con su PIN). Quién corrigió va aparte (`recordCorrector`).
  */
 export function recordSignature(r: SignatureInput): string {
+  // 2C: nunca a nombre de la persona elegida en la tablet si su PIN no se pudo verificar.
+  if (r.unverified && !r.staffName && !r.userName) return UNVERIFIED_SIGNATURE_TEXT;
   // También en las correcciones web: el empleado no confirmó nada con su PIN, lo anotó el usuario.
   if (r.staffName && r.userName) return `${r.staffName} (anotado por ${r.userName})`;
   if (r.staffName) return r.staffName;
