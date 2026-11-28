@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { test, expect, login, apiHeaders, DEMO, ownerSql } from './helpers';
+import { test, expect, login, apiHeaders, DEMO, ownerSql, createVerifiedAccount } from './helpers';
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 
 test.describe.configure({ mode: 'serial' });
@@ -71,9 +71,11 @@ async function openTablet(page: Page, browser: Browser, orgId: string, name: str
 
 const home = (k: Page) => k.getByRole('button', { name: /Inicio del modo cocina/ }).click();
 
-async function kioskTemp(k: Page, person: RegExp, equipment: RegExp, value: string, pin?: string) {
+async function kioskTemp(k: Page, person: RegExp, equipment: RegExp, value: string, pin?: string, offlinePin = false) {
   await k.getByRole('button', { name: 'Temperatura', exact: true }).click();
   await k.getByRole('button', { name: person }).click();
+  // I2: sin conexión, aviso ANTES de teclear el PIN.
+  if (pin && offlinePin) await expect(k.getByTestId('kiosk-pin-offline')).toContainText('si es incorrecto, tus registros llegarán sin firma');
   if (pin) {
     await keypad(k, pin);
     await k.getByRole('button', { name: 'Entrar' }).click();
@@ -112,12 +114,27 @@ test('tablet sin conexión: varios registros (PIN incorrecto y enfriamiento inic
   await expect(q1).toContainText('Guardado en esta tablet');
   await expect(q1).toContainText('Se enviará al volver la conexión');
   await expect(q1).not.toContainText('Hecho');
+  await expect(q1).toContainText('¿Te has equivocado?');
   await shot(k, 'tablet-guardado-en-tablet');
+  // I1: un dato mal tecleado (33 °C) se puede descartar en los 2 minutos siguientes: no ha llegado al servidor.
+  await k.getByRole('button', { name: 'Siguiente equipo' }).click();
+  await k.getByRole('button', { name: /Cámara de verduras/ }).click();
+  await keypad(k, '33');
+  await k.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await k.getByRole('button', { name: 'Puerta cerrada y revisada' }).click();
+  await k.getByRole('button', { name: 'Guardar con esta acción' }).click();
+  await k.getByRole('button', { name: 'Ver los registros sin enviar' }).click();
+  const wrong = k.getByTestId('offline-item').filter({ hasText: '33 °C' });
+  await wrong.getByRole('button', { name: 'Descartar' }).click();
+  await k.getByRole('dialog').getByRole('button', { name: 'Descartar' }).click();
+  await expect(wrong).toContainText(/Descartado por Luis Pérez a las \d\d:\d\d: no se ha enviado/);
+  await shot(k, 'tablet-descartado');
   await home(k);
 
-  // 2) Ana con un PIN INCORRECTO: sin conexión no se puede comprobar; lo hará el servidor.
-  await kioskTemp(k, /Ana Martín/, /Cámara de verduras/, '4', '9999');
+  // 2) Ana con un PIN INCORRECTO: sin conexión no se puede comprobar (se avisa antes); lo hará el servidor.
+  await kioskTemp(k, /Ana Martín/, /Cámara de verduras/, '4', '9999', true);
   await expect(k.getByTestId('kiosk-queued')).toContainText('lo comprobará el servidor');
+  await expect(k.getByTestId('kiosk-signing-as')).toContainText('Registrando como Ana Martín (PIN sin comprobar)');
   await home(k);
 
   // 3) Enfriamiento iniciado y 4) cerrado sin conexión (el cierre enlaza con la clave local del inicio).
@@ -149,7 +166,7 @@ test('tablet sin conexión: varios registros (PIN incorrecto y enfriamiento inic
   await expect(k.getByTestId('kiosk-offline')).toContainText('Datos de las');
   await shot(k, 'tablet-sin-conexion-inicio');
   await k.getByTestId('offline-pending').click();
-  await expect(k.getByTestId('offline-item')).toHaveCount(4);
+  await expect(k.getByTestId('offline-item')).toHaveCount(5); // 4 en cola + 1 descartado
   await expect(k.getByTestId('offline-list')).toContainText('En cola');
   await shot(k, 'tablet-pendientes');
   // Corregir y salir necesitan conexión.
@@ -159,7 +176,9 @@ test('tablet sin conexión: varios registros (PIN incorrecto y enfriamiento inic
   // Vuelve la conexión: se envía sola, en orden y una sola vez.
   await tablet.setOffline(false);
   await expect(k.getByTestId('offline-pending')).toHaveCount(0, { timeout: 30_000 });
-  await expect(k.getByText(/Enviados 4 registros anotados sin conexión/)).toBeVisible();
+  // I2: el aviso (que se queda arriba hasta cerrarlo) dice cuántos llegaron sin firma y de quién decían ser.
+  await expect(k.getByTestId('kiosk-sync-notice')).toContainText(/Enviados 4 registros anotados sin conexión · 1 llegó SIN FIRMA .*decía ser Ana Martín.*avisa a un encargado/);
+  await shot(k, 'tablet-aviso-envio');
   const rows = await deviceRows(deviceId);
   expect(rows.map((r) => r.type)).toEqual(['temperatura', 'temperatura', 'enfriamiento', 'enfriamiento']);
   for (const r of rows) {
@@ -180,12 +199,15 @@ test('tablet sin conexión: varios registros (PIN incorrecto y enfriamiento inic
 
   // En la web: alerta «firma sin verificar» en Hoy y el registro marcado como anotado sin conexión.
   await page.goto(`${base}/hoy`);
-  const alert = page.getByRole('link', { name: /anotado sin conexión con la firma sin verificar \(PIN incorrecto\)/ });
+  // H6 / I3: UNA alerta con la lista; cada registro dice qué es y a quién eligió la tablet (sin verificar).
+  const group = page.getByTestId('alert-unverified');
+  await expect(group).toContainText('firma sin verificar');
+  const alert = group.getByRole('link', { name: /Cámara de verduras.*: 4 °C a las .* · decía ser Ana Martín \(PIN incorrecto\)/ });
   await expect(alert).toBeVisible();
   await shot(page, 'web-hoy-firma-sin-verificar');
   await alert.click();
-  await expect(page.getByTestId('record-unverified')).toContainText('no consta quién lo hizo');
-  await expect(page.getByTestId('record-signature')).toHaveText('Firma no verificada al sincronizar');
+  await expect(page.getByTestId('record-unverified')).toContainText('En la tablet se eligió a Ana Martín (sin verificar)');
+  await expect(page.getByTestId('record-signature')).toHaveText('Firma no verificada al enviar');
   await expect(page.getByTestId('record-offline')).toContainText(/Anotado sin conexión a las \d\d:\d\d del .* · recibido a las \d\d:\d\d/);
   await shot(page, 'web-detalle-sin-firma');
   await tablet.close();
@@ -236,7 +258,7 @@ test('tablet con reloj desajustado y anotación de hace más de 24 h: llegan mar
   expect(text).toMatch(/Registros anotados sin conexión \(enviados después desde el dispositivo\) \d+ \(/);
   expect(text).toMatch(/Anotado sin conexión hace más de 2[56] h \(fuera de plazo\)/);
   expect(text).toMatch(/reloj del dispositivo desajustado/);
-  expect(text).toMatch(/Firma no verificada al sincronizar/);
+  expect(text).toMatch(/Firma no verificada al enviar \(PIN incorrecto\); persona indicada en la tablet, sin verificar: Ana Martín/);
   const csv = await page.request.get(`/api/orgs/${id}/reports/csv?from=${from}&to=${today}`);
   expect(await csv.text()).toContain('"anotado_sin_conexion"');
 });
@@ -271,12 +293,20 @@ test('web sin conexión: anotar, recargar sin conexión, secciones que necesitan
   // Recarga sin conexión: la app abre con los datos guardados y la cola intacta.
   await page.goto(`${base}/hoy`);
   await page.reload();
-  await expect(page.getByTestId('queued-notice')).toContainText('No cuentan todavía en el cumplimiento');
+  await expect(page.getByTestId('queued-notice')).toContainText('Aquí cuentan como hechos, pendientes de enviar');
   await expect(page.getByTestId('offline-pending').first()).toContainText('2 sin enviar');
+  // M2: también en la primera carga sin conexión se dice de cuándo son los datos.
+  await expect(page.getByTestId('offline-banner')).toContainText(/Datos de las \d\d:\d\d/);
   await shot(page, 'web-hoy-sin-conexion');
-  // Correcciones, verificación, ajustes y facturación: deshabilitados con explicación.
-  await page.goto(`${base}/ajustes`);
+  // Correcciones, verificación, ajustes y facturación: deshabilitados con UN mensaje claro (M3), sin «Cargando…».
+  await page.goto(`${base}/historial`);
   await expect(page.getByText('Esta sección necesita conexión')).toBeVisible();
+  await expect(page.getByText(/Cargando|Sin conexión con el servidor/)).toHaveCount(0);
+  await shot(page, 'web-historial-sin-conexion');
+  await page.goto(`${base}/ajustes/equipos`);
+  await expect(page.getByText('Esta sección necesita conexión')).toBeVisible();
+  // I4: «Cerrar sesión» desactivado, con la razón al lado.
+  await expect(page.getByTestId('logout-offline-reason').first()).toHaveText('Cerrar sesión necesita conexión.');
   await page.goto(`${base}/pendientes`);
   await expect(page.getByTestId('offline-item')).toHaveCount(2);
   await shot(page, 'web-pendientes');
@@ -366,4 +396,107 @@ test('capturas: tablet y web sin conexión en otros tamaños', async ({ page, br
     await expect(p.getByTestId('offline-pending')).toHaveCount(0, { timeout: 30_000 });
     await ctx.close();
   }
+});
+
+test('H1: navegador compartido, dos pestañas: los pendientes de A no se envían con la sesión de B; llegan cuando vuelve A', async ({ browser }) => {
+  test.setTimeout(150_000);
+  await ownerSql("DELETE FROM rate_limits WHERE key LIKE 'login:%'");
+  const ctx: BrowserContext = await browser.newContext({ locale: 'es-ES', timezoneId: 'Europe/Madrid', colorScheme: SCHEME, storageState: { cookies: [], origins: [] } });
+  const p1 = await ctx.newPage();
+  await login(p1);
+  const { base, id } = await demoOrg(p1);
+  // B: encargada del mismo local.
+  const bEmail = `bea-${Date.now()}@example.com`;
+  await createVerifiedAccount(p1, bEmail, 'Otra-Clave-Larga-2026', 'Bea Empleada');
+  await ownerSql("INSERT INTO memberships (organization_id, user_id, role) SELECT $1, id, 'manager' FROM users WHERE email = $2", [id, bEmail]);
+  const eq = ((await (await p1.request.get(`/api/orgs/${id}/equipment?limit=200`)).json()) as { items: { id: string; name: string }[] }).items.find((e) => e.name.includes('Cámara de verduras'))!;
+  await p1.goto(`${base}/registrar/temperatura?equipo=${eq.id}`);
+  await expect(p1.getByLabel('Temperatura (°C)')).toBeVisible();
+  // Pestaña 1 (A): el alta falla por red y el registro va a la cola de A.
+  await p1.route('**/api/orgs/*/records', (r) => r.abort('internetdisconnected'));
+  await p1.getByLabel('Temperatura (°C)').fill('3,3');
+  await p1.getByRole('button', { name: /Guardar/ }).click();
+  await expect(p1.getByTestId('record-queued')).toBeVisible();
+  const t0 = new Date();
+  const created = async () => Number((await ownerSql("SELECT count(*) AS n FROM records WHERE organization_id = $1 AND data->>'value' = '3.3' AND created_at > $2", [id, t0])).rows[0].n);
+  // Cerrar sesión con pendientes: aviso propio (no el del navegador); se cancela.
+  await p1.getByRole('button', { name: 'Cerrar sesión' }).first().click();
+  await expect(p1.getByTestId('logout-pending-dialog')).toContainText('1 registro anotado sin conexión');
+  await shot(p1, 'web-cerrar-sesion-con-pendientes');
+  await p1.getByRole('dialog').getByRole('button', { name: 'Cancelar' }).click();
+  await p1.route('**/api/**', (r) => r.abort('internetdisconnected'));
+  // Pestaña 2, como en la evaluación: sin abrir el panel, A sale y entra B (misma cookie para las dos pestañas).
+  const p2 = await ctx.newPage();
+  await p2.goto('/robots.txt');
+  expect(await p2.evaluate(async () => (await fetch('/api/auth/logout', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' } })).status)).toBe(204);
+  await p2.goto('/entrar');
+  await expect(p2.getByTestId('login-device-pending')).toBeVisible();
+  await shot(p2, 'web-entrar-con-pendientes');
+  await p2.getByLabel('Email').fill(bEmail);
+  await p2.getByLabel('Contraseña', { exact: true }).fill('Otra-Clave-Larga-2026');
+  await p2.getByRole('button', { name: 'Entrar', exact: true }).click();
+  await expect(p2).toHaveURL(/\/locales\//);
+  // Vuelve la red en la pestaña 1: ni el reintento automático (30 s) ni «Enviar ahora» lo envían con B.
+  await p1.unrouteAll();
+  await p1.waitForTimeout(33_000);
+  expect(await created()).toBe(0);
+  // B no ve los pendientes de A: solo un aviso neutro.
+  await p2.goto(`${base}/pendientes`);
+  await expect(p2.getByTestId('offline-other-accounts')).toContainText('1 registro pendiente de otra cuenta');
+  await expect(p2.getByTestId('offline-list')).not.toContainText('3,3');
+  await shot(p2, 'web-pendientes-otra-cuenta');
+  // Backstop del servidor: aunque una pestaña antigua lo intentara, la cabecera de dueño lo impide.
+  const forced = await p2.request.post(`/api/orgs/${id}/records`, {
+    data: { type: 'temperatura', data: { equipmentId: eq.id, value: 3.3 }, offline: true, clientRecordedAt: new Date().toISOString(), clientSentAt: new Date().toISOString() },
+    headers: { ...apiHeaders(p2), 'X-Queue-Owner': (await ownerSql('SELECT id FROM users WHERE email = $1', [DEMO.email])).rows[0].id as string },
+  });
+  expect(forced.status()).toBe(409);
+  expect(((await forced.json()) as { error: { code: string } }).error.code).toBe('QUEUE_OWNER_MISMATCH');
+  // B sale y vuelve A: se envía, una vez y a nombre de A.
+  await p2.getByRole('button', { name: 'Cerrar sesión' }).first().click();
+  await expect(p2).toHaveURL(/\/entrar/);
+  await p2.getByLabel('Email').fill(DEMO.email);
+  await p2.getByLabel('Contraseña', { exact: true }).fill(DEMO.password);
+  await p2.getByRole('button', { name: 'Entrar', exact: true }).click();
+  await expect.poll(created, { timeout: 40_000 }).toBe(1);
+  const row = (await ownerSql("SELECT u.email FROM records r JOIN users u ON u.id = r.user_id WHERE r.organization_id = $1 AND r.data->>'value' = '3.3' AND r.created_at > $2", [id, t0])).rows[0];
+  expect(row.email).toBe(DEMO.email);
+  await p1.waitForTimeout(1500);
+  expect(await created()).toBe(1);
+  await ctx.close();
+});
+
+test('H4: sin almacenamiento en el dispositivo no se promete el guardado; M4: servidor caído distinto de «sin red»', async ({ browser, page }) => {
+  test.setTimeout(120_000);
+  const { base, id } = await demoOrg(page);
+  // H4: IndexedDB bloqueado (p. ej. «no permitir que los sitios guarden datos»).
+  const ctx = await browser.newContext({ locale: 'es-ES', timezoneId: 'Europe/Madrid', colorScheme: SCHEME, storageState: STATE });
+  await ctx.addInitScript(() => {
+    Object.defineProperty(window, 'indexedDB', { configurable: true, get() { throw new DOMException('Bloqueado', 'SecurityError'); } });
+  });
+  const p = await ctx.newPage();
+  const eq = ((await (await p.request.get(`/api/orgs/${id}/equipment?limit=200`)).json()) as { items: { id: string; name: string }[] }).items.find((e) => e.name.includes('Cámara de verduras'))!;
+  await p.goto(`${base}/registrar/temperatura?equipo=${eq.id}`);
+  await expect(p.getByLabel('Temperatura (°C)')).toBeVisible();
+  await p.route('**/api/**', (r) => r.abort('internetdisconnected'));
+  await p.getByLabel('Temperatura (°C)').fill('3,6');
+  await p.getByRole('button', { name: /Guardar/ }).click();
+  await expect(p.getByTestId('record-queued')).toContainText('Pendiente de enviar');
+  await expect(p.getByTestId('record-not-persistent')).toContainText('no cierres ni recargues esta página');
+  await expect(p.getByTestId('offline-pending').first()).toContainText('solo en esta página');
+  await shot(p, 'web-sin-almacenamiento');
+  await p.unroute('**/api/**');
+  await ctx.close();
+
+  // M4: la tablet con el servidor devolviendo 500: «el servidor no responde; se reintentará».
+  const t = await openTablet(page, browser, id, `Tablet 500 ${Date.now()}`);
+  await t.tablet.setOffline(true);
+  await kioskTemp(t.k, /Luis Pérez/, /Cámara de verduras/, '3');
+  await home(t.k);
+  await t.k.route('**/api/kiosk/records', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: { code: 'INTERNAL_ERROR', message: 'Error interno' } }) }));
+  await t.tablet.setOffline(false);
+  await expect(t.k.getByTestId('kiosk-sync-notice')).toContainText('El servidor no responde');
+  await expect(t.k.getByTestId('offline-pending')).toContainText('servidor sin respuesta');
+  await shot(t.k, 'tablet-servidor-500');
+  await t.tablet.close();
 });

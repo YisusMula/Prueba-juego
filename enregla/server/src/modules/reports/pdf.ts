@@ -136,6 +136,8 @@ export interface PdfSummary {
   missingDays: { date: string; items: PdfMissingItem[] }[];
   /** 2C: registros del periodo anotados sin conexión y sus marcas. */
   offline?: OfflineSummary;
+  /** H2: tareas cumplidas con un registro que llegó otro día (corrección o anotado sin conexión). */
+  correctedLater?: number;
 }
 
 export interface OfflineSummary {
@@ -407,6 +409,10 @@ export function createReportPdf(input: PdfInput, onError: (err: unknown) => void
           'Días con tareas sin registrar',
           sm.daysWithGaps === 0 ? `Ninguno (de ${sm.daysEvaluated} día(s) evaluados)` : `${sm.daysWithGaps} de ${sm.daysEvaluated} día(s) evaluados (detalle en «Tareas sin registrar», al final)`,
         ],
+        [
+          'Tareas cumplidas con un registro que llegó otro día (corrección o anotado sin conexión)',
+          sm.correctedLater ? `${sm.correctedLater} (detalle por día en «Cumplimiento completado con registros posteriores»)` : 'Ninguna',
+        ],
       ]);
       doc.moveDown(0.4);
     }
@@ -430,14 +436,14 @@ export function createReportPdf(input: PdfInput, onError: (err: unknown) => void
     // I-1: días cuyo cumplimiento mejoró por correcciones hechas en un día posterior.
     const notesWithLate = (input.dayNotes ?? []).filter((d) => d.correctedLater > 0);
     if (notesWithLate.length > 0) {
-      sectionTitle('Cumplimiento completado con correcciones posteriores', 11, 60);
+      sectionTitle('Cumplimiento completado con registros posteriores', 11, 60);
       doc
         .font(F.regular)
         .fontSize(8)
         .fillColor(COLOR.muted)
         .text(
           pdfText(
-            'En estos días, alguna tarea prevista figura como cumplida gracias a una corrección (enmienda) registrada en un día POSTERIOR al del hecho. Cada corrección figura en las tablas, junto al registro original, con su fecha real, autor y motivo.',
+            'En estos días, alguna tarea prevista figura como cumplida gracias a un registro que llegó en un día POSTERIOR al del hecho: una corrección (enmienda) o un registro anotado sin conexión y recibido después. Cada uno figura en las tablas con su fecha real de registro o de recepción (en las correcciones, también autor y motivo).',
           ),
           { width },
         );
@@ -449,7 +455,7 @@ export function createReportPdf(input: PdfInput, onError: (err: unknown) => void
           .font(F.regular)
           .fontSize(8.5)
           .fillColor(COLOR.text)
-          .text(pdfText(`${formatDateEs(d.date)}: ${d.correctedLater} tarea(s) cumplida(s) mediante una corrección hecha en un día posterior${pct}.`), left, doc.y, { width });
+          .text(pdfText(`${formatDateEs(d.date)}: ${d.correctedLater} tarea(s) cumplida(s) con una corrección o un registro anotado sin conexión recibido en un día posterior${pct}.`), left, doc.y, { width });
       }
       doc.moveDown(0.8);
     }

@@ -11,6 +11,7 @@ import { badRequest, conflict, DemoError, forbidden, idParam, invalidToken, notF
 import { newDeviceToken, newSlug, uuid } from './ids';
 import { createOrganization } from './orgs';
 import { createRecord, parseOfflineMeta } from './records';
+import { demoPinPublicKey } from './pinKey';
 import { computeCompliance, computeToday, periodSnapshot } from './tasks';
 import { dayStart, diffDays, iso, addDays, isoWeekday, localDate, startOfMonth } from './time';
 import { cleaningPlanView, customTemplateView, deviceView, dishView, equipmentView, isWritable, orgView, recordView, staffView, subscriptionView, supplierView, verificationView } from './views';
@@ -205,6 +206,8 @@ export function reportRecords(db: DemoState, org: DOrg, from: string, to: string
         clock_skew_seconds: r.offline ? r.offline.skewSeconds : null,
         offline_status: r.offline?.status ?? null,
         unverified_signature: r.unverifiedSignature ?? null,
+        unverified_claimed_staff_id: r.claimedStaffId ?? null,
+        unverified_claimed_staff_name: r.claimedStaffName ?? null,
       };
     });
 }
@@ -1180,6 +1183,7 @@ route('GET', '/api/kiosk/context', (db, req) => {
       .map((s) => ({ id: s.id, name: s.name, products: s.products, defaultCategory: s.defaultCategory ?? null, receptionLimit: s.receptionLimit ?? null })),
     customTemplates: db.templates.filter((t) => t.orgId === org.id && t.active).sort(byCreated).map(customTemplateView),
     referenceValues: S.effectiveReferenceValues(org.referenceValues),
+    pinPublicKey: demoPinPublicKey(),
   });
 });
 route('GET', '/api/kiosk/tasks/today', (db, req) => ok(computeToday(db, deviceCtx(db, req).org)));
@@ -1223,7 +1227,7 @@ route('POST', '/api/kiosk/records', (db, req) => {
   }
   const { pin: _pin, ...payload } = b;
   return withIdempotency(db, req, ctx.org.id, 'kiosk', payload, () =>
-    createRecord(db, ctx.org, { userId: null, userName: null, staffId: unverified ? null : staff.id, deviceId: ctx.device.id }, b.type, b.data, undefined, Date.now(), { offline, unverifiedSignature: unverified }),
+    createRecord(db, ctx.org, { userId: null, userName: null, staffId: unverified ? null : staff.id, deviceId: ctx.device.id }, b.type, b.data, undefined, Date.now(), { offline, unverifiedSignature: unverified, claimedStaffId: unverified ? staff.id : null }),
   );
 });
 

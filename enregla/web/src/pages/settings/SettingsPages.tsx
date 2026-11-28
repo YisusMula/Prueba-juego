@@ -1,3 +1,5 @@
+import { announceSession } from '@/lib/sessionChannel';
+import { forgetWebUser } from '@/lib/offlineCache';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
@@ -7,7 +9,7 @@ import { keys, useAccount, useAudit, useBilling, useDevices, useInvitations, use
 import type { Billing, Device, Organization, Role } from '@/api/types';
 import { useOrgContext } from '@/hooks/useOrgContext';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
-import { useLogout } from '@/layouts/OrgLayout';
+import { LogoutButton } from '@/layouts/OrgLayout';
 import { Button, LinkButton } from '@/components/ui/Button';
 import { Badge, Callout, EmptyState, ErrorState, LoadingBlock, Skeleton } from '@/components/ui/Feedback';
 import { Card, PageHeader, SectionTitle } from '@/components/ui/Layout';
@@ -65,7 +67,6 @@ type HubItem = { to: string; icon: IconName; title: string; text: string; owner?
 
 export function SettingsHubPage() {
   const { path, isOwner, org } = useOrgContext();
-  const logout = useLogout();
   useDocumentTitle('Ajustes');
   const groups: { title: string; items: HubItem[] }[] = [
     {
@@ -131,9 +132,7 @@ export function SettingsHubPage() {
           <LinkButton to="/cocina" variant="secondary" size="lg" icon="chef">
             Abrir modo cocina
           </LinkButton>
-          <Button variant="ghost" size="lg" icon="logout" onClick={() => void logout()}>
-            Cerrar sesión
-          </Button>
+          <LogoutButton size="lg" />
         </div>
       </div>
     </>
@@ -925,6 +924,8 @@ export function AccountSettingsPage() {
 
   const goodbye = (path: string) => {
     storage.setSessionHint(false);
+    announceSession('logout');
+    void forgetWebUser();
     qc.clear();
     navigate(path, { replace: true });
   };

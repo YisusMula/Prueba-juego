@@ -117,8 +117,8 @@ describe('informe PDF', () => {
 
 describe('correcciones posteriores', () => {
   it('texto discreto y en singular/plural', () => {
-    expect(correctedLaterText(1)).toBe('1 completada con una corrección posterior');
-    expect(correctedLaterText(3)).toBe('3 completadas con una corrección posterior');
+    expect(correctedLaterText(1)).toBe('1 completada con un registro posterior (corrección o anotado sin conexión)');
+    expect(correctedLaterText(3)).toBe('3 completadas con un registro posterior (corrección o anotado sin conexión)');
   });
 
   it('el resumen de cumplimiento lo indica en el total y por día', async () => {
@@ -132,9 +132,9 @@ describe('correcciones posteriores', () => {
       overall: { expected: 8, done: 7, percent: 87.5, correctedLater: 1 },
     };
     render(<ComplianceChart data={data} />);
-    expect(screen.getByTestId('overall-corrected-later')).toHaveTextContent('1 completada con una corrección posterior');
+    expect(screen.getByTestId('overall-corrected-later')).toHaveTextContent('1 completada con un registro posterior (corrección o anotado sin conexión)');
     await userEvent.click(screen.getByRole('button', { name: 'Ver como tabla' }));
-    expect(screen.getByRole('columnheader', { name: 'Con corrección posterior' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Con registro posterior' })).toBeInTheDocument();
   });
 
   it('sin correcciones no aparece nada', () => {

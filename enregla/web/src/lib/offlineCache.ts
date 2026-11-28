@@ -26,8 +26,12 @@ let webUser: string | null = null;
 const stale = new Map<string, number>();
 const listeners = new Set<() => void>();
 let staleSnapshot: number | null = null;
+/** M2: hora de la última respuesta correcta del servidor (lo que se ve sin conexión es de entonces). */
+let freshAt: number | null = null;
+let shownSnapshot: number | null = null;
 function emit() {
   staleSnapshot = stale.size ? Math.min(...stale.values()) : null;
+  shownSnapshot = staleSnapshot ?? freshAt;
   for (const l of listeners) l();
 }
 
@@ -91,10 +95,12 @@ export function withOfflineCopy<T>(scopeArg: string | (() => Promise<string | nu
     try {
       const data = await fn();
       const s = await scope();
+      freshAt = Date.now();
       if (s) {
         void saveSnapshot(s, key, data);
-        if (stale.delete(`${s}|${key}`)) emit();
+        stale.delete(`${s}|${key}`);
       }
+      emit();
       return data;
     } catch (err) {
       if (!isNetworkFailure(err)) throw err;
@@ -126,8 +132,24 @@ export function useOfflineDataTime(): number | null {
   );
 }
 
+/**
+ * M2: hora de los datos que se están viendo: la de la copia más antigua del dispositivo o, si todo vino
+ * del servidor, la de la última respuesta (sin conexión ya no se actualizan).
+ */
+export function useShownDataTime(): number | null {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    () => shownSnapshot,
+    () => null,
+  );
+}
+
 /** Solo pruebas. */
 export function resetOfflineCacheForTests(): void {
+  freshAt = null;
   webUser = null;
   stale.clear();
   emit();

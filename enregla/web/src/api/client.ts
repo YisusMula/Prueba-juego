@@ -28,7 +28,9 @@ export type ErrorCode =
   | 'BILLING_NOT_CONFIGURED'
   | 'INTERNAL_ERROR'
   | 'NETWORK_ERROR'
-  | 'TIMEOUT';
+  | 'TIMEOUT'
+  | 'QUEUE_OWNER_MISMATCH'
+  | 'UNVERIFIED_LIMIT';
 
 export type ErrorDetail = { path: string; message: string };
 

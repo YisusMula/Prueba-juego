@@ -360,6 +360,8 @@ type RecordBase = {
   offline?: RecordOffline | null;
   /** 2C: la tablet lo anotó sin conexión y el PIN no se pudo verificar al sincronizar (sin firmante). */
   signatureUnverified?: UnverifiedSignatureReason | null;
+  /** 2C (I3): persona que eligió la tablet, SIN VERIFICAR (nunca es el firmante). */
+  claimedStaff?: { id: string; name: string } | null;
 };
 
 export type RecordOffline = {
@@ -442,6 +444,8 @@ export type TodayTasks = {
     /** Si se eligió «Repetiré la medición en 30 min»: a partir de cuándo toca volver a medir. */
     remeasureFrom?: string | null;
     lastReading: { value: number; outOfRange: boolean; at: string } | null;
+    /** 2C (M1, solo en el dispositivo): lecturas en la cola, pendientes de enviar. */
+    queued?: number;
   }[];
   cleaning: {
     cleaningPlanId: string;
@@ -456,6 +460,8 @@ export type TodayTasks = {
     completedAt: string | null;
     /** Hecha solo gracias a una corrección registrada en un día posterior al del hecho. */
     correctedLater?: boolean;
+    /** 2C (M1, solo en el dispositivo): registros de esta tarea en la cola, pendientes de enviar. */
+    queued?: number;
     /** Última limpieza PARCIAL del periodo (no cuenta como hecha). */
     partial?: { done: number; total: number; at: string; recordId: string } | null;
   }[];
@@ -473,13 +479,15 @@ export type TodayTasks = {
     dueDate?: string | null;
     withAlert: boolean;
     lastAt: string | null;
+    /** 2C (M1, solo en el dispositivo): registros en la cola, pendientes de enviar. */
+    queued?: number;
   }[];
   /** Enfriamientos empezados y sin cerrar. */
   coolings?: OpenCooling[];
   /** Semana anterior: ¿está marcada como revisada? (`due`: el local ya existía al terminar esa semana). */
   review?: { from: string; to: string; due: boolean; verified: boolean };
   summary: { total: number; done: number; pending: number; percent: number; correctedLater?: number; doneWithAlert?: number; remeasure?: number };
-  alerts: { kind: AlertKind; recordId: string; message: string; createdAt: string }[];
+  alerts: { kind: AlertKind; recordId: string; message: string; createdAt: string; count?: number; records?: { recordId: string; createdAt: string; message: string }[] }[];
 };
 
 export type Compliance = {
@@ -508,4 +516,6 @@ export type KioskContext = {
   suppliers: { id: string; name: string; products: string[]; defaultCategory?: ReceptionCategory | null; receptionLimit?: number | null }[];
   customTemplates?: CustomTemplate[];
   referenceValues?: ReferenceValues;
+  /** 2C (H5): clave pública del servidor (SPKI, base64) para cifrar el PIN de la cola sin conexión. */
+  pinPublicKey?: string;
 };

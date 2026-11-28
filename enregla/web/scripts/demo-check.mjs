@@ -457,7 +457,7 @@ async function walkthrough(label, opts) {
     await expect(f.getByText(/Enviado 1 registro anotado sin conexión/)).toBeVisible();
     await goFace(s, 'Panel del dueño');
     await nav(s, 'Historial');
-    await expect(f.getByText('Sin conexión', { exact: true }).filter({ visible: true }).first()).toBeVisible();
+    await expect(f.getByText('Anotado sin conexión', { exact: true }).filter({ visible: true }).first()).toBeVisible();
     await s.check('sin conexión');
   });
 

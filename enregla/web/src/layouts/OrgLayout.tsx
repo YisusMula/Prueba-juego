@@ -8,7 +8,9 @@ import { Icon, type IconName } from '@/components/icons/Icon';
 import { Logo, LogoMark } from '@/components/ui/Logo';
 import { ErrorState, EmptyState } from '@/components/ui/Feedback';
 import { LinkButton, buttonClasses } from '@/components/ui/Button';
-import { Dialog } from '@/components/ui/Overlay';
+import { ConfirmDialog, Dialog } from '@/components/ui/Overlay';
+import { Button } from '@/components/ui/Button';
+import { announceSession } from '@/lib/sessionChannel';
 import { storage } from '@/lib/storage';
 import { cn } from '@/lib/cn';
 import { PageLoader } from './PageLoader';
@@ -18,8 +20,9 @@ import { useOnline } from '@/hooks/useOnline';
 import { forgetWebUser } from '@/lib/offlineCache';
 import { Callout } from '@/components/ui/Feedback';
 import { useOptionalToast as useToast } from '@/components/ui/Overlay';
-import { PendingIndicator, syncResultMessage, useQueueItems, useQueueSync } from '@/features/offline/OfflineQueue';
+import { PendingIndicator, pendingOf, syncResultMessage, useBeforeUnloadWhilePending, useQueueItems, useQueueSync } from '@/features/offline/OfflineQueue';
 import { pendingForUser, useWebQueue, webSender } from '@/features/offline/webQueue';
+import { ownerUserId } from '@/lib/offlineQueue';
 
 type NavItem = { to: string; label: string; icon: IconName; end?: boolean };
 
@@ -43,30 +46,85 @@ const MOBILE_NAV: NavItem[] = [
 function useLogout() {
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const account = useAccount();
   return async () => {
-    // 2C: registros anotados sin conexión que aún no se han enviado se quedan en el dispositivo, ligados
-    // a esta cuenta: se enviarán cuando vuelva a entrar ella (nunca con la sesión de otra persona).
-    const uid = account.data?.user.id;
-    const pending = uid ? await pendingForUser(uid) : 0;
-    if (
-      pending > 0 &&
-      !window.confirm(
-        `Hay ${pending === 1 ? '1 registro anotado sin conexión que aún no se ha enviado' : `${pending} registros anotados sin conexión que aún no se han enviado`}. Se quedarán en este dispositivo y se enviarán cuando vuelvas a entrar con tu cuenta. ¿Cerrar sesión igualmente?`,
-      )
-    )
-      return;
     try {
       await api.post('/api/auth/logout');
     } catch {
       // aunque falle, se limpia el estado local
     }
     storage.setSessionHint(false);
+    // H1: las demás pestañas dejan de usar esta sesión al instante.
+    announceSession('logout');
     // Fuera las copias de datos para trabajar sin conexión (la cola, no).
     await forgetWebUser();
     qc.clear();
     navigate('/entrar?salida=1', { replace: true });
   };
+}
+
+/**
+ * «Cerrar sesión» con aviso propio (no el `confirm` del navegador) si quedan registros anotados sin
+ * conexión: se quedan en el dispositivo, ligados a esta cuenta, y se envían cuando vuelva a entrar.
+ * Sin conexión no se puede cerrar la sesión en el servidor: el botón se desactiva y lo dice al lado (I4).
+ */
+export function LogoutButton({ className, variant = 'ghost', size, sidebar }: { className?: string; variant?: 'ghost' | 'secondary'; size?: 'lg' | 'md'; sidebar?: boolean }) {
+  const logout = useLogout();
+  const account = useAccount();
+  const online = useOnline();
+  const [pending, setPending] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const request = async () => {
+    const uid = account.data?.user.id;
+    const n = uid ? await pendingForUser(uid) : 0;
+    if (n > 0) setPending(n);
+    else void logout();
+  };
+  const reason = !online ? (
+    <span className="mt-1 block text-sm text-ink-muted" data-testid="logout-offline-reason">
+      Cerrar sesión necesita conexión.
+    </span>
+  ) : null;
+  return (
+    <>
+      {sidebar ? (
+        <div>
+          <button
+            type="button"
+            disabled={!online}
+            onClick={() => void request()}
+            className={cn('flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-left hover:bg-surface-2 disabled:opacity-60', className)}
+          >
+            <Icon name="logout" size={22} /> Cerrar sesión
+          </button>
+          {reason ? <div className="px-3">{reason}</div> : null}
+        </div>
+      ) : (
+        <div className={className}>
+          <Button variant={variant} size={size} block icon="logout" disabled={!online} onClick={() => void request()}>
+            Cerrar sesión
+          </Button>
+          {reason}
+        </div>
+      )}
+      <ConfirmDialog
+        open={pending != null}
+        onClose={() => setPending(null)}
+        onConfirm={() => {
+          setBusy(true);
+          void logout();
+        }}
+        loading={busy}
+        tone="primary"
+        title="Hay registros sin enviar"
+        confirmLabel="Cerrar sesión igualmente"
+      >
+        <p data-testid="logout-pending-dialog">
+          {pending === 1 ? 'Hay 1 registro anotado sin conexión que aún no se ha enviado.' : `Hay ${pending ?? 0} registros anotados sin conexión que aún no se han enviado.`} Se quedarán en
+          este dispositivo y se enviarán cuando vuelvas a entrar con tu cuenta (nunca con la de otra persona).
+        </p>
+      </ConfirmDialog>
+    </>
+  );
 }
 
 function OrgSwitcher({ compact }: { compact?: boolean }) {
@@ -139,7 +197,6 @@ function OrgSwitcher({ compact }: { compact?: boolean }) {
 function Sidebar() {
   const { path } = useOrgContext();
   const account = useAccount();
-  const logout = useLogout();
   return (
     <aside className="sticky top-[var(--app-top,0px)] hidden h-[calc(100dvh_-_var(--app-top,0px))] w-72 shrink-0 flex-col border-r border-line bg-surface/70 px-4 py-5 lg:flex">
       <Link to={path('hoy')} className="mb-5 px-2" aria-label={`${APP_NAME}: ir a Hoy`}>
@@ -175,9 +232,7 @@ function Sidebar() {
           <Icon name="user" size={22} />
           <span className="min-w-0 flex-1 truncate">{account.data?.user.name ?? 'Mi cuenta'}</span>
         </NavLink>
-        <button type="button" onClick={() => void logout()} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-left hover:bg-surface-2">
-          <Icon name="logout" size={22} /> Cerrar sesión
-        </button>
+        <LogoutButton sidebar />
       </div>
     </aside>
   );
@@ -187,16 +242,17 @@ function Sidebar() {
 function QueueIndicator({ className, compact }: { className?: string; compact?: boolean }) {
   const { orgId, path } = useOrgContext();
   const navigate = useNavigate();
-  const items = useQueueItems(useWebQueue(orgId));
+  const queue = useWebQueue(orgId);
+  const items = useQueueItems(queue);
   return (
     <div className={cn('empty:hidden', className)}>
-      <PendingIndicator items={items} compact={compact} onClick={() => navigate(path('pendientes'))} />
+      <PendingIndicator items={items} compact={compact} persistent={queue?.isPersistent ?? true} onClick={() => navigate(path('pendientes'))} />
     </div>
   );
 }
 
 /** Rutas que funcionan sin conexión: Hoy, Registrar y la lista de pendientes. */
-const OFFLINE_OK = /\/(hoy|registrar(\/[^/]+)?|pendientes)\/?$/;
+const OFFLINE_OK = /\/(hoy|registrar(\/[^/]+)?|pendientes|ajustes)\/?$/;
 
 function MobileTopBar() {
   return (
@@ -263,7 +319,11 @@ export function OrgLayout() {
   const qc = useQueryClient();
   // 2C: la cola de este usuario en este local se envía sola al volver la conexión.
   const queue = useWebQueue(org.data?.id ?? '');
-  const sender = useMemo(() => (org.data ? webSender(org.data.id) : null), [org.data]);
+  const ownerId = queue ? ownerUserId(queue.owner) : null;
+  const sender = useMemo(() => (org.data && ownerId ? webSender(org.data.id, ownerId) : null), [org.data, ownerId]);
+  const queueItems = useQueueItems(queue);
+  // H4: si el navegador no deja guardar en el dispositivo, avisar antes de cerrar o recargar con pendientes.
+  useBeforeUnloadWhilePending(queue, pendingOf(queueItems).length);
   useQueueSync(queue, sender, (r) => {
     const m = syncResultMessage(r);
     if (m) toast.show(m.text, m.tone);
@@ -331,9 +391,6 @@ export function OrgLayout() {
                   </Link>
                   : se guardan en este dispositivo y se envían al volver la conexión.
                 </Callout>
-                <fieldset disabled className="min-w-0">
-                  <Outlet />
-                </fieldset>
               </>
             ) : (
               <Outlet />

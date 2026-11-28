@@ -110,8 +110,13 @@ export function offlineNote(o: OfflineInfo, tz: string): string {
 }
 
 /** Etiqueta corta para listas: «Sin conexión», «Sin conexión · fuera de plazo»… */
-export function offlineBadge(o: Pick<OfflineInfo, 'status' | 'clockSkewSeconds'>): string {
-  const flags = [o.status === 'late' ? 'fuera de plazo' : o.status === 'inconsistent' ? 'hora incoherente' : null, clockSkewed(o) ? 'reloj desajustado' : null].filter(Boolean);
+export function offlineBadge(o: Pick<OfflineInfo, 'status' | 'clockSkewSeconds'> & Partial<Pick<OfflineInfo, 'deviceRecordedAt' | 'receivedAt'>>): string {
+  let late = 'fuera de plazo';
+  if (o.status === 'late' && o.deviceRecordedAt && o.receivedAt) {
+    const corrected = toDate(o.deviceRecordedAt).getTime() + o.clockSkewSeconds * 1000;
+    late = `fuera de plazo (anotado hace más de ${Math.max(1, Math.floor((toDate(o.receivedAt).getTime() - corrected) / 3_600_000))} h)`;
+  }
+  const flags = [o.status === 'late' ? late : o.status === 'inconsistent' ? 'hora incoherente' : null, clockSkewed(o) ? 'reloj desajustado' : null].filter(Boolean);
   return ['Anotado sin conexión', ...flags].join(' · ');
 }
 

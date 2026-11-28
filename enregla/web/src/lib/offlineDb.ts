@@ -24,7 +24,7 @@ export interface KV {
 }
 
 export class MemoryKV implements KV {
-  readonly persistent = false;
+  readonly persistent: boolean = false;
   private data: Record<StoreName, Map<string, unknown>> = { queue: new Map(), cache: new Map() };
   async get<T>(store: StoreName, key: string) {
     const v = this.data[store].get(key);

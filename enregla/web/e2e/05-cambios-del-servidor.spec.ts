@@ -112,10 +112,10 @@ test('correctedLater: Hoy y Resumen de Informes lo indican de forma discreta', a
     await route.fulfill({ response: res, json: data });
   });
   await login(page);
-  await expect(page.getByTestId('corrected-later-summary')).toHaveText('1 completada con una corrección posterior');
+  await expect(page.getByTestId('corrected-later-summary')).toHaveText('1 completada con un registro posterior (corrección o anotado sin conexión)');
   await shot(page, 'hoy-corregida');
   await page.getByRole('link', { name: 'Informes' }).first().click();
-  await expect(page.getByTestId('overall-corrected-later')).toHaveText('2 completadas con una corrección posterior');
+  await expect(page.getByTestId('overall-corrected-later')).toHaveText('2 completadas con un registro posterior (corrección o anotado sin conexión)');
   await shot(page, 'informes-corregida');
 });
 

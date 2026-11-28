@@ -21,7 +21,7 @@ import { DownloadButton } from '@/features/DownloadButton';
 import { periodDueText, startedAtText, plural, addDaysIso, formatLocalDate, formatLongDate, formatCompliance, formatRange, formatTemp, formatTime, localDateIn, relativeDays } from '@/lib/format';
 import { cn } from '@/lib/cn';
 import { storage } from '@/lib/storage';
-import { pendingOf, pendingToday, useQueueItems, withQueuedCoolings } from '@/features/offline/OfflineQueue';
+import { applyQueueToToday, pendingOf, pendingToday, useQueueItems, withQueuedCoolings } from '@/features/offline/OfflineQueue';
 import { useWebQueue } from '@/features/offline/webQueue';
 import type { QueueItem } from '@/lib/offlineQueue';
 
@@ -111,19 +111,19 @@ export function TodayPage() {
       ) : q.isError ? (
         <ErrorState error={q.error} onRetry={() => void q.refetch()} title="No hemos podido cargar las tareas de hoy" />
       ) : (
-        <TodayContent data={withQueuedCoolings(q.data, queued, org.referenceValues ?? REFERENCE_DEFAULTS)!} tz={tz} queued={queued} />
+        <TodayContent data={applyQueueToToday(withQueuedCoolings(q.data, queued, org.referenceValues ?? REFERENCE_DEFAULTS)!, queued, tz)} tz={tz} queued={queued} />
       )}
     </>
   );
 }
 
-/** «1 completada con una corrección posterior» / «3 completadas con una corrección posterior». */
-export const correctedLaterText = (n: number) => `${n} ${n === 1 ? 'completada' : 'completadas'} con una corrección posterior`;
+/** «1 completada con un registro posterior…»: corrección o registro sin conexión recibido otro día (H2). */
+export const correctedLaterText = (n: number) => `${n} ${n === 1 ? 'completada' : 'completadas'} con un registro posterior (corrección o anotado sin conexión)`;
 
 function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queued: QueueItem[] }) {
   const { path } = useOrgContext();
   const inQueue = pendingToday(queued, tz);
-  const sending = (n: number) => (n > 0 ? ` · ${n === 1 ? '1 pendiente' : `${n} pendientes`} de enviar` : '');
+  const sending = (n: number) => (n > 0 ? ` · ${n} sin enviar` : '');
   const today = data.date;
   // Lo dado de alta (o reactivado) hoy se muestra aparte: no es exigible hasta mañana ni cuenta en el progreso.
   const counted = { temps: data.temperatures.filter((t) => t.countsToday !== false), clean: data.cleaning.filter((c) => c.countsToday !== false) };
@@ -232,7 +232,31 @@ function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queu
             </span>
           </SectionTitle>
           <ul className="space-y-2.5">
-            {data.alerts.map((a) => (
+            {data.alerts.map((a) =>
+              a.kind === 'firma_no_verificada' && a.records ? (
+                <li key={`${a.kind}-${a.recordId}`} className="rounded-2xl border-2 border-bad/40 bg-bad-soft p-4" data-testid="alert-unverified">
+                  <p className="flex items-center gap-3 font-bold">
+                    <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-bad-solid text-white">
+                      <Icon name="alert" size={22} />
+                    </span>
+                    {(a.count ?? a.records.length) === 1
+                      ? '1 registro anotado sin conexión llegó con la firma sin verificar'
+                      : `${a.count ?? a.records.length} registros anotados sin conexión llegaron con la firma sin verificar`}
+                  </p>
+                  <p className="mt-1 text-sm text-ink-muted">Ábrelo y corrígelo indicando quién lo hizo (la tablet indica a quién se eligió, sin verificar).</p>
+                  <ul className="mt-2 space-y-1">
+                    {a.records.map((x) => (
+                      <li key={x.recordId}>
+                        <Link to={path(`historial/${x.recordId}`)} className="inline-flex min-h-11 items-center gap-1 font-semibold underline underline-offset-4">
+                          {x.message}
+                          <Icon name="chevronRight" size={18} className="shrink-0" />
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                  {(a.count ?? 0) > a.records.length ? <p className="mt-1 text-sm text-ink-muted">Y {(a.count ?? 0) - a.records.length} más en el historial.</p> : null}
+                </li>
+              ) : (
               <li key={`${a.kind}-${a.recordId}`}>
                 <Link
                   to={path(a.kind === 'registro_personalizado_vencido' ? `registrar/personalizado?registro=${a.recordId}` : `historial/${a.recordId}`)}
@@ -259,7 +283,8 @@ function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queu
                   <Icon name="chevronRight" className="shrink-0 text-ink-muted" />
                 </Link>
               </li>
-            ))}
+              ),
+            )}
           </ul>
         </section>
       ) : null}
@@ -302,7 +327,7 @@ function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queu
                         : undefined
                     }
                     warn={t.lastReading?.outOfRange}
-                    badge={t.remeasure ? 'Volver a medir' : inQueue.equipment(t.equipmentId) > 0 ? 'Pendiente de enviar' : 'Pendiente'}
+                    badge={t.remeasure ? 'Volver a medir' : 'Pendiente'}
                   />
                 ))}
                 {pendingClean.map((c) => (
@@ -312,7 +337,7 @@ function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queu
                     type="limpieza"
                     title={c.name}
                     detail={`${c.frequency === 'daily' ? 'Limpieza de hoy' : periodDueText(c.frequency, c.dueDate, today)}${sending(inQueue.plan(c.cleaningPlanId))}`}
-                    badge={inQueue.plan(c.cleaningPlanId) > 0 ? 'Pendiente de enviar' : 'Pendiente'}
+
                     extra={c.partial ? `Parcial (${c.partial.done} de ${c.partial.total}) ${startedAtText(c.partial.at, tz)}: falta completarla` : undefined}
                     warn={!!c.partial}
                   />
@@ -324,7 +349,7 @@ function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queu
                     type="personalizado"
                     title={c.name}
                     detail={`${c.frequency === 'daily' ? `${c.done} de ${c.required} ${c.required === 1 ? 'vez' : 'veces'} hoy` : periodDueText(c.frequency, c.dueDate, today)}${sending(inQueue.template(c.templateId))}`}
-                    badge={inQueue.template(c.templateId) > 0 ? 'Pendiente de enviar' : 'Pendiente'}
+
                   />
                 ))}
               </ul>
@@ -356,7 +381,8 @@ function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queu
                       <span className="block text-sm text-ink-muted">
                         {t.done} de {t.required} {t.required === 1 ? 'control' : 'controles'}
                         {t.lastReading ? ` · última ${formatTemp(t.lastReading.value)} a las ${formatTime(t.lastReading.at, tz)}` : ''}
-                        {(t.correctedLater ?? 0) > 0 ? ` · ${t.correctedLater === 1 ? '1 con una corrección posterior' : `${t.correctedLater} con una corrección posterior`}` : ''}
+                        {(t.correctedLater ?? 0) > 0 ? ` · ${t.correctedLater === 1 ? '1 con un registro posterior' : `${t.correctedLater} con un registro posterior`}` : ''}
+                        {t.queued ? ` · ${t.queued} sin enviar (pendiente de enviar)` : ''}
                       </span>
                     </span>
                     {t.withAlert || t.lastReading?.outOfRange ? (
@@ -375,7 +401,7 @@ function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queu
                     <Icon name="check" className="shrink-0 text-ok" strokeWidth={2.5} />
                     <span className="min-w-0 flex-1">
                       <span className="block font-semibold">{c.name}</span>
-                      <span className="block text-sm text-ink-muted">{c.completedAt ? `Hecha el ${formatLocalDate(localDateIn(tz, new Date(c.completedAt)))} a las ${formatTime(c.completedAt, tz)}` : 'Hecha'}{c.correctedLater ? ' · completada con una corrección posterior' : ''}</span>
+                      <span className="block text-sm text-ink-muted">{c.completedAt ? `Hecha el ${formatLocalDate(localDateIn(tz, new Date(c.completedAt)))} a las ${formatTime(c.completedAt, tz)}` : 'Hecha'}{c.correctedLater ? ' · completada con un registro posterior' : ''}{c.queued ? ' · pendiente de enviar' : ''}</span>
                     </span>
                     <Badge tone="ok" icon="check">Hecho</Badge>
                   </li>
@@ -507,7 +533,7 @@ function QueuedNotice({ items, tz }: { items: QueueItem[]; tz: string }) {
       }
     >
       <span data-testid="queued-notice">
-        Anotados sin conexión en este dispositivo{errors > 0 ? ` (${errors === 1 ? '1 no se ha podido enviar' : `${errors} no se han podido enviar`})` : ''}. No cuentan todavía en el cumplimiento: se enviarán solos al volver la conexión.
+        Anotados sin conexión en este dispositivo{errors > 0 ? ` (${errors === 1 ? '1 no se ha podido enviar' : `${errors} no se han podido enviar`})` : ''}. Aquí cuentan como hechos, pendientes de enviar; en el servidor cuentan cuando lleguen. Se envían solos al volver la conexión.
       </span>
       <ul className="mt-2 space-y-0.5 text-sm">
         {pending.slice(-5).map((i) => (
@@ -1121,7 +1147,7 @@ export function ComplianceChart({ data }: { data: Compliance }) {
                 <th scope="col" className="px-3 py-2">Hechas</th>
                 <th scope="col" className="px-3 py-2">Previstas</th>
                 <th scope="col" className="px-3 py-2">%</th>
-                {anyCorrected ? <th scope="col" className="px-3 py-2">Con corrección posterior</th> : null}
+                {anyCorrected ? <th scope="col" className="px-3 py-2">Con registro posterior</th> : null}
               </tr>
             </thead>
             <tbody>

@@ -40,7 +40,7 @@ export function latestVersion(db: DemoState, rootId: string): DRecord | undefine
   return r;
 }
 
-function prepare(db: DemoState, org: DOrg, type: RecordType, raw: unknown, today: string, now: number, previous?: DRecord): Prepared {
+function prepare(db: DemoState, org: DOrg, type: RecordType, raw: unknown, today: string, now: number, previous?: DRecord, receivedAt?: number): Prepared {
   const orgId = org.id;
   switch (type) {
     case 'temperatura': {
@@ -218,7 +218,9 @@ function prepare(db: DemoState, org: DOrg, type: RecordType, raw: unknown, today
       const start = latestVersion(db, root.id) ?? root;
       const prev = previous?.data as { minutes?: number; endedAt?: string; targetTemp?: number; maxMinutes?: number } | undefined;
       const refs = S.effectiveReferenceValues(org.referenceValues);
-      const endedAt = prev?.endedAt ? Date.parse(prev.endedAt) : now;
+      // H3 (como el servidor): un cierre sin conexión anterior al inicio se mide hasta su recepción.
+      const observedBeforeStart = !previous && receivedAt != null && now < root.effectiveAt;
+      const endedAt = prev?.endedAt ? Date.parse(prev.endedAt) : observedBeforeStart ? receivedAt! : now;
       const minutes = prev?.minutes ?? Math.max(0, Math.round((endedAt - root.effectiveAt) / 60_000));
       const targetTemp = prev?.targetTemp ?? refs.coolingTargetTemp;
       const maxMinutes = prev?.maxMinutes ?? refs.coolingMaxMinutes;
@@ -251,6 +253,7 @@ function prepare(db: DemoState, org: DOrg, type: RecordType, raw: unknown, today
           discarded,
           outOfRange,
           correctiveAction: d.correctiveAction,
+          ...(observedBeforeStart || (prev as { observedBeforeStart?: boolean } | undefined)?.observedBeforeStart ? { observedBeforeStart: true } : {}),
         },
         alert: outOfRange,
         equipmentId: null,
@@ -333,7 +336,7 @@ export function createRecord(
   rawData: unknown,
   amendment?: { originalId: string; reason: string },
   now = Date.now(),
-  opts: { offline?: OfflineMeta | null; unverifiedSignature?: DRecord['unverifiedSignature'] } = {},
+  opts: { offline?: OfflineMeta | null; unverifiedSignature?: DRecord['unverifiedSignature']; claimedStaffId?: string | null } = {},
 ): DRecord {
   if (amendment && opts.offline) throw validationError('offline', 'Las correcciones necesitan conexión: no se pueden enviar desde la cola sin conexión');
   const off = !amendment && opts.offline ? offlineFields(now, opts.offline) : null;
@@ -349,7 +352,15 @@ export function createRecord(
     type = original.type;
     if (db.records.some((r) => r.amendsRecordId === original!.id)) throw conflict('Este registro ya tiene una enmienda: enmienda la versión más reciente');
   }
-  const prepared = prepare(db, org, type, rawData, localDate(new Date(factAt), org.timezone), factAt, original);
+  const prepared = prepare(db, org, type, rawData, localDate(new Date(factAt), org.timezone), factAt, original, off ? now : undefined);
+  // H3: un cierre anterior a su inicio queda como hora incoherente (con la hora de recepción).
+  if (off && off.status === 'ok' && prepared.relatedRecordId) {
+    const start = db.records.find((r) => r.id === prepared.relatedRecordId);
+    if (start && off.observedAt! < start.effectiveAt) {
+      off.status = 'inconsistent';
+      off.observedAt = null;
+    }
+  }
   const staffId = actor.staffId === undefined ? (original?.staffId ?? null) : actor.staffId;
   let staffName: string | null = null;
   if (staffId && original && staffId === original.staffId) staffName = original.staffName;
@@ -378,6 +389,8 @@ export function createRecord(
     effectiveAt: original ? original.effectiveAt : (off?.observedAt ?? now),
     offline: off,
     unverifiedSignature: unverified,
+    claimedStaffId: unverified ? (opts.claimedStaffId ?? null) : null,
+    claimedStaffName: unverified && opts.claimedStaffId ? (db.staff.find((x) => x.id === opts.claimedStaffId)?.name ?? null) : null,
   };
   db.records.push(record);
   return record;

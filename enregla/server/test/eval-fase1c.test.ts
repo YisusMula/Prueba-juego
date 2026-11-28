@@ -422,6 +422,47 @@ describe.skipIf(!APP_URL)('rol real de la app (tercera evaluación)', () => {
     expect(String(sinFirma)).toMatch(/records_signer_check|check constraint/);
   });
 
+  it('2C (0015): persona indicada sin verificar y cierre de enfriamiento anterior al inicio, con el rol de la app', async () => {
+    const o = await setupOwner(ctx, 'off-app2@example.com');
+    const fridge = await firstEquipment(ctx, o.org.id, 'camara');
+    const st = await createStaff(ctx, o.org.id, 'Marta Real');
+    const dev = await ctx.deps.db.insertInto('devices').values({ organization_id: o.org.id, name: 'T', token_hash: `h-${Date.now()}`, created_by: o.user.id }).returning('id').executeTakeFirstOrThrow();
+    const data = JSON.stringify({ equipmentId: fridge.id, value: 2 });
+    // El nombre lo pone la base de datos (no el que envía la app) y solo en registros sin firma.
+    const r = (
+      await app.query(
+        `INSERT INTO records (organization_id, type, data, equipment_id, device_id, offline, client_recorded_at, client_sent_at, unverified_signature, unverified_claimed_staff_id, unverified_claimed_staff_name)
+         VALUES ($1, 'temperatura', $2, $3, $4, true, now() - interval '5 minutes', now(), 'invalid_pin', $5, 'Otra Persona') RETURNING unverified_claimed_staff_name, staff_id`,
+        [o.org.id, data, fridge.id, dev.id, st.id],
+      )
+    ).rows[0];
+    expect(r).toMatchObject({ unverified_claimed_staff_name: 'Marta Real', staff_id: null });
+    const signed = (
+      await app.query(
+        `INSERT INTO records (organization_id, type, data, user_id, user_name, equipment_id, unverified_claimed_staff_id) VALUES ($1, 'temperatura', $2, $3, 'x', $4, $5) RETURNING unverified_claimed_staff_id`,
+        [o.org.id, data, o.user.id, fridge.id, st.id],
+      )
+    ).rows[0];
+    expect(signed.unverified_claimed_staff_id).toBeNull();
+    await expect(app.query('UPDATE records SET unverified_claimed_staff_name = $1', ['X'])).rejects.toThrow(/permission denied/);
+    // H3: un cierre con hora observada anterior al inicio → incoherente, con la hora de recepción.
+    const start = (
+      await app.query(
+        `INSERT INTO records (organization_id, type, data, user_id, user_name) VALUES ($1, 'enfriamiento', '{"phase":"inicio","product":"Caldo","startTemp":70}', $2, 'x') RETURNING id`,
+        [o.org.id, o.user.id],
+      )
+    ).rows[0].id as string;
+    const close = (
+      await app.query(
+        `INSERT INTO records (organization_id, type, data, user_id, user_name, related_record_id, offline, client_recorded_at, client_sent_at)
+         VALUES ($1, 'enfriamiento', $2, $3, 'x', $4, true, now() - interval '1 hour', now()) RETURNING offline_status, effective_at, created_at`,
+        [o.org.id, JSON.stringify({ phase: 'fin', startRecordId: start, endTemp: 5 }), o.user.id, start],
+      )
+    ).rows[0] as { offline_status: string; effective_at: Date; created_at: Date };
+    expect(close.offline_status).toBe('inconsistent');
+    expect(close.effective_at.getTime()).toBe(close.created_at.getTime());
+  });
+
   it('R1: el rol de la app no ejecuta ninguna función salvo las suyas; PUBLIC, ninguna', async () => {
     const r = await sql<{ f: string; app: boolean; pub: boolean }>`
       SELECT p.oid::regprocedure::text AS f,
@@ -513,8 +554,13 @@ describe.skipIf(!ADMIN_URL || !APP_URL || !PG_TOOLS)('R1 / R10 restauración (ba
       await src.query(
         "INSERT INTO records (organization_id, type, data, user_id, offline, client_recorded_at, client_sent_at) SELECT m.organization_id, 'plagas', '{\"result\":\"sin_indicios\"}', m.user_id, true, now() - interval '3 hours', now() - interval '20 minutes' FROM memberships m",
       );
-      const offSrc = (await src.query('SELECT id, created_at, effective_at, observed_at, offline_status, clock_skew_seconds FROM records WHERE offline')).rows[0];
-      expect(offSrc.offline_status).toBe('ok');
+      // 0015: y uno sin firma de la tablet, con la persona indicada sin verificar.
+      await src.query(
+        "WITH st AS (INSERT INTO staff (organization_id, name) SELECT organization_id, 'Marta R' FROM memberships RETURNING id, organization_id), d AS (INSERT INTO devices (organization_id, name, token_hash) SELECT organization_id, 'T', 'hash-r' FROM st RETURNING id) INSERT INTO records (organization_id, type, data, device_id, offline, client_recorded_at, client_sent_at, unverified_signature, unverified_claimed_staff_id) SELECT st.organization_id, 'plagas', '{\"result\":\"sin_indicios\"}', d.id, true, now() - interval '2 hours', now() - interval '1 hour', 'invalid_pin', st.id FROM st, d",
+      );
+      const offSrc = (await src.query('SELECT id, created_at, effective_at, observed_at, offline_status, clock_skew_seconds, unverified_signature, unverified_claimed_staff_name FROM records WHERE offline ORDER BY seq')).rows;
+      expect(offSrc[0].offline_status).toBe('ok');
+      expect(offSrc[1].unverified_claimed_staff_name).toBe('Marta R');
       await src.query("INSERT INTO email_outbox (to_address, subject, body_text) VALUES ('x@example.com', 'Enlace', 'https://app/#token=secreto')").catch(() => undefined);
       await src.end();
       // Copia con el script real y el rol de copias (solo lectura).
@@ -605,18 +651,21 @@ describe.skipIf(!ADMIN_URL || !APP_URL || !PG_TOOLS)('R1 / R10 restauración (ba
         }
         // 2C (0014): el registro sin conexión se restaura con las mismas horas y marcas (no se recalcula
         // con el reloj de la restauración), el trigger sigue activo y la app no puede cambiar nada de eso.
-        const offDst = (await chk.query('SELECT id, created_at, effective_at, observed_at, offline_status, clock_skew_seconds FROM records WHERE offline')).rows[0];
+        const offDst = (await chk.query('SELECT id, created_at, effective_at, observed_at, offline_status, clock_skew_seconds, unverified_signature, unverified_claimed_staff_name FROM records WHERE offline ORDER BY seq')).rows;
         expect(offDst).toEqual(offSrc);
         const trg = (await chk.query("SELECT tgenabled FROM pg_trigger WHERE tgname = 'records_offline_trg' AND tgrelid = 'public.records'::regclass")).rows[0];
         expect(trg?.tgenabled).toBe('O');
         expect((await chk.query("SELECT value FROM enregla_owner_settings WHERE key = 'offline_window_hours'")).rows[0]?.value).toBe('24');
-        for (const c of ['observed_at', 'offline', 'offline_status', 'clock_skew_seconds', 'client_recorded_at', 'unverified_signature', 'effective_at']) {
+        for (const c of ['observed_at', 'offline', 'offline_status', 'clock_skew_seconds', 'client_recorded_at', 'unverified_signature', 'effective_at', 'unverified_claimed_staff_id', 'unverified_claimed_staff_name']) {
           expect(await col('records', c), `records.${c}`).toBe(false);
         }
         expect(await priv(appRole, 'enregla_owner_settings', 'UPDATE')).toBe(false);
         expect(await priv(appRole, 'enregla_owner_settings', 'INSERT')).toBe(false);
         const migs = (await chk.query<{ id: string }>('SELECT version AS id FROM schema_migrations ORDER BY version')).rows.map((r) => r.id);
         expect(migs.some((m) => m.startsWith('0014'))).toBe(true);
+        expect(migs.some((m) => m.startsWith('0015'))).toBe(true);
+        const fk = (await chk.query("SELECT count(*)::int AS n FROM pg_constraint WHERE conname IN ('records_org_claimed_staff_fk', 'records_claimed_staff_check')")).rows[0].n;
+        expect(fk).toBe(2);
         expect(migs.some((m) => m.startsWith('0012'))).toBe(true);
         const db = (await chk.query<{ tmp: boolean; create: boolean }>(
           "SELECT has_database_privilege('public', current_database(), 'TEMPORARY') AS tmp, has_database_privilege('public', current_database(), 'CREATE') AS create",

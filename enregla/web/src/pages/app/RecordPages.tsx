@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { RECORD_TYPES, REFERENCE_DEFAULTS } from '@shared/schemas';
@@ -19,8 +19,8 @@ import { WriteGuard } from '@/features/SubscriptionBanner';
 import { cn } from '@/lib/cn';
 import { isOnline, useOnline } from '@/hooks/useOnline';
 import { formatTime } from '@/lib/format';
-import { QueueFullError, isNetworkFailure, type QueueItem } from '@/lib/offlineQueue';
-import { PendingList, coolingsWithQueue, pendingOf, queueSummary, syncResultMessage, useQueueItems } from '@/features/offline/OfflineQueue';
+import { QueueFullError, isNetworkFailure, otherAccountsPending, ownerUserId, type QueueItem } from '@/lib/offlineQueue';
+import { NOT_PERSISTENT_TEXT, PendingList, coolingsWithQueue, pendingOf, queueSummary, syncResultMessage, useQueueItems } from '@/features/offline/OfflineQueue';
 import { useWebQueue, webSender } from '@/features/offline/webQueue';
 import { useToast } from '@/components/ui/Overlay';
 
@@ -188,6 +188,7 @@ export function RegisterTypePage() {
         <QueuedPanel
           item={queuedItem}
           online={online}
+          persistent={queue?.isPersistent ?? true}
           onAnother={() => {
             setQueuedItem(null);
             setFormKey((k) => k + 1);
@@ -251,15 +252,20 @@ export function RegisterTypePage() {
  * 2C: guardado en ESTE dispositivo, no en el servidor. Nunca dice «Guardado» a secas: se enviará al
  * volver la conexión y llegará marcado como anotado sin conexión, con su hora.
  */
-function QueuedPanel({ item, online, onAnother }: { item: QueueItem; online: boolean; onAnother: () => void }) {
+function QueuedPanel({ item, online, persistent, onAnother }: { item: QueueItem; online: boolean; persistent: boolean; onAnother: () => void }) {
   const { path, tz } = useOrgContext();
   return (
     <div role="status" className="max-w-3xl animate-fade-up rounded-3xl border-2 border-warn/60 bg-warn-soft p-6 text-center sm:p-10" data-testid="record-queued">
       <span className="mx-auto grid size-20 animate-pop place-items-center rounded-3xl bg-warn-solid text-white shadow-pop">
         <Icon name="upload" size={44} strokeWidth={2.5} />
       </span>
-      <h2 className="mt-5 text-3xl font-extrabold">Guardado en este dispositivo</h2>
+      <h2 className="mt-5 text-3xl font-extrabold">{persistent ? 'Guardado en este dispositivo' : 'Pendiente de enviar'}</h2>
       <p className="mt-1 text-lg font-semibold">{online ? 'Se está enviando…' : 'Se enviará al volver la conexión'}</p>
+      {!persistent ? (
+        <p role="alert" className="mx-auto mt-3 max-w-xl rounded-2xl border-2 border-bad/50 bg-bad-soft p-3 font-semibold text-bad" data-testid="record-not-persistent">
+          {NOT_PERSISTENT_TEXT}
+        </p>
+      ) : null}
       <p className="mt-3 text-lg font-semibold">{item.summary}</p>
       <p className="text-ink-muted">Anotado a las {formatTime(item.recordedAt, tz)}. Llegará marcado como «anotado sin conexión», con esta hora y la de recepción.</p>
       <div className="mx-auto mt-7 grid max-w-md gap-3 sm:grid-cols-2">
@@ -282,12 +288,24 @@ export function PendingPage() {
   const items = useQueueItems(queue);
   const online = useOnline();
   const toast = useToast();
+  // H1: pendientes de OTRAS cuentas en este dispositivo: solo el número (nunca su contenido).
+  const [others, setOthers] = useState(0);
+  const uid = queue ? ownerUserId(queue.owner) : null;
+  useEffect(() => {
+    let alive = true;
+    void otherAccountsPending(uid).then((n) => alive && setOthers(n));
+    return () => {
+      alive = false;
+    };
+  }, [uid, items.length]);
   const [syncing, setSyncing] = useState(false);
   const sendNow = async () => {
     if (!queue || !isOnline()) return;
     setSyncing(true);
     try {
-      const r = await queue.flush(webSender(orgId));
+      const owner = ownerUserId(queue.owner);
+      if (!owner) return;
+      const r = await queue.flush(webSender(orgId, owner));
       const m = syncResultMessage(r);
       if (m) toast.show(m.text, m.tone);
     } finally {
@@ -307,6 +325,8 @@ export function PendingPage() {
           onRetry={(id) => void queue?.retry(id).then(sendNow)}
           onDiscard={(id) => void queue?.discard(id)}
           onClearSent={() => void queue?.clearSent()}
+          persistent={queue?.isPersistent ?? true}
+          otherAccounts={others}
         />
       </Card>
     </>

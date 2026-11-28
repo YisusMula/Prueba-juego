@@ -7,7 +7,8 @@ import { Icon } from '@/components/icons/Icon';
 import { useOnline } from '@/hooks/useOnline';
 import { storage } from '@/lib/storage';
 import { loginPath } from '@/lib/redirect';
-import { forgetWebUser, useOfflineDataTime } from '@/lib/offlineCache';
+import { forgetWebUser, useShownDataTime } from '@/lib/offlineCache';
+import { onSessionChange } from '@/lib/sessionChannel';
 import { buttonClasses } from '@/components/ui/Button';
 import { Logo } from '@/components/ui/Logo';
 import { SUPPORT_EMAIL } from '@/config/legal';
@@ -36,9 +37,14 @@ function SessionWatcher() {
       void qc.invalidateQueries({ queryKey: ['org'] });
       void qc.invalidateQueries({ queryKey: ['account'] });
     };
+    // H1: inicio o cierre de sesión en otra pestaña: se vuelve a preguntar al servidor quién es.
+    const offSession = onSessionChange(() => {
+      void qc.invalidateQueries({ queryKey: ['account'] });
+    });
     apiEvents.addEventListener(SESSION_EXPIRED, onExpired);
     apiEvents.addEventListener(READ_ONLY_HIT, onReadOnly);
     return () => {
+      offSession();
       apiEvents.removeEventListener(SESSION_EXPIRED, onExpired);
       apiEvents.removeEventListener(READ_ONLY_HIT, onReadOnly);
     };
@@ -49,7 +55,7 @@ function SessionWatcher() {
 function OfflineBanner() {
   const online = useOnline();
   const { pathname } = useLocation();
-  const dataTime = useOfflineDataTime();
+  const dataTime = useShownDataTime();
   // La tablet de cocina tiene su propio aviso, más grande.
   if (online || /^\/cocina(\/|$)/.test(pathname)) return null;
   const app = PRIVATE.test(pathname);

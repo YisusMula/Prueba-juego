@@ -53,11 +53,21 @@ export const corrector = (r: Pick<RecordRow, 'staff_name' | 'user_name'>): strin
 /** La corrección cambió la persona que figura como autora del hecho. */
 const signerChanged = (r: ReportRecord): boolean => r.amends_record_id != null && r.amends_signer != null && r.amends_signer !== (r.staff_name ?? r.user_name);
 
+const localDay = (d: Date, tz: string) => new Intl.DateTimeFormat('es-ES', { timeZone: tz, day: '2-digit', month: '2-digit', year: 'numeric' }).format(d);
+
 export function notes(r: ReportRecord, tz = 'UTC'): string {
   const parts: string[] = [];
   // 2C: anotado sin conexión (hora del dispositivo y de recepción) y firma no verificada al sincronizar.
   const off = offlineText(r, tz);
   if (off) parts.push(off);
+  // H2: recibido en un día posterior al del hecho (cuenta en el día del hecho, pero se señala).
+  if (r.offline && r.offline_status === 'ok' && localDay(r.created_at, tz) !== localDay(r.effective_at, tz)) {
+    parts.push(`Cuenta en el día del hecho aunque se recibió el ${localDay(r.created_at, tz)}`);
+  }
+  // H3: cierre de enfriamiento con la hora del dispositivo anterior al inicio.
+  if (r.type === 'enfriamiento' && (r.data as { observedBeforeStart?: boolean }).observedBeforeStart) {
+    parts.push('La hora del dispositivo era anterior al inicio del enfriamiento: el tiempo se cuenta hasta la recepción');
+  }
   if (r.unverified_signature) parts.push(unverifiedSignatureNote(r.unverified_signature, r.unverified_claimed_staff_name ?? null));
   // 1.12: una lectura fuera de rango cuenta como control hecho, pero «con alerta» (también en el PDF).
   if (r.type === 'temperatura' && r.alert && !r.amended_by) parts.push('Hecho con alerta: lectura fuera de rango');

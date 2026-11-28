@@ -17,7 +17,7 @@ import type { AppRecord, RecordType } from '@/api/types';
 import { newIdempotencyKey } from '@/lib/idempotency';
 import { offlineDb, type KV } from '@/lib/offlineDb';
 
-export type QueueStatus = 'queued' | 'sending' | 'sent' | 'error';
+export type QueueStatus = 'queued' | 'sending' | 'sent' | 'error' | 'discarded';
 
 export interface QueueItem {
   /** Clave local y, a la vez, la Idempotency-Key del registro. */
@@ -31,8 +31,14 @@ export interface QueueItem {
   staffId: string | null;
   /** Solo para enseñarlo en la lista del dispositivo. */
   staffName: string | null;
-  /** Tablet: PIN tecleado sin conexión. Lo verifica el SERVIDOR al enviar; se borra tras enviarlo. */
-  pin?: string;
+  /**
+   * Tablet: PIN tecleado sin conexión, CIFRADO con la clave pública del servidor y ligado a este registro
+   * (H5): la tablet no puede leerlo y no sirve para firmar otro. Lo verifica el servidor al enviarlo; se
+   * borra al enviarlo, al pasar a error definitivo, al descartarlo y al desvincular la tablet.
+   */
+  pinEncrypted?: string;
+  /** La persona tecleó un PIN sin conexión (cifrado o, si el navegador no puede cifrar, no guardado). */
+  pinTyped?: boolean;
   /** Hora del dispositivo al anotarlo (ISO). */
   recordedAt: string;
   /** Texto para la lista («Cámara 1: 3 °C»). */
@@ -41,16 +47,20 @@ export interface QueueItem {
   dependsOn?: string;
   status: QueueStatus;
   attempts: number;
-  error?: { code: string; message: string };
+  error?: { code: string; message: string; status?: number };
   /** No reintentar antes de (ms epoch): límite de peticiones o error del servidor. */
   nextAttemptAt?: number;
   /** Respuesta del servidor al enviarlo. */
   record?: Pick<AppRecord, 'id' | 'effectiveAt' | 'createdAt' | 'alert' | 'signatureUnverified' | 'offline' | 'signature'>;
   sentAt?: string;
+  /** I1: descartado antes de enviarse (no llegó al servidor). Queda una línea en la lista. */
+  discardedBy?: string | null;
+  discardedAt?: string;
 }
 
 export type EnqueueInput = Pick<QueueItem, 'type' | 'data' | 'staffId' | 'staffName' | 'summary'> & {
-  pin?: string;
+  pinEncrypted?: string;
+  pinTyped?: boolean;
   /** Clave ya usada en un intento con conexión que falló por red (misma Idempotency-Key). */
   id?: string;
   recordedAt?: string;
@@ -63,8 +73,10 @@ export interface FlushResult {
   sent: number;
   failed: number;
   /** Por qué se paró antes de terminar (sin conexión, sesión caducada, límite de peticiones). */
-  stopped?: 'network' | 'auth' | 'rate' | 'server';
+  stopped?: 'network' | 'auth' | 'rate' | 'server' | 'owner';
   remaining: number;
+  /** I2: registros que llegaron SIN firma (persona que se eligió en la tablet). */
+  unverified: string[];
 }
 
 export class QueueFullError extends Error {
@@ -91,6 +103,8 @@ export class OfflineQueue {
   private flushing: Promise<FlushResult> | null = null;
   private snapshot: QueueItem[] = [];
   readonly ready: Promise<void>;
+  /** H4: false si este navegador no deja guardar en el dispositivo (la cola solo vive en esta página). */
+  isPersistent = true;
 
   constructor(
     readonly owner: string,
@@ -105,6 +119,7 @@ export class OfflineQueue {
   /** Vuelve a leer la cola del almacén (otra pestaña puede haberla cambiado). */
   async reload(): Promise<void> {
     const kv = await this.kv;
+    this.isPersistent = kv.persistent;
     const all = await kv.getAll<QueueItem>('queue');
     this.items = new Map(all.filter((i) => i && i.owner === this.owner).map((i) => [i.id, i]));
     // Un envío interrumpido (se cerró la página) vuelve a la cola: la idempotencia evita duplicados.
@@ -128,7 +143,7 @@ export class OfflineQueue {
 
   /** Pendientes de enviar (en cola, enviando o con error). */
   pending(): QueueItem[] {
-    return this.snapshot.filter((i) => i.status !== 'sent');
+    return this.snapshot.filter((i) => i.status !== 'sent' && i.status !== 'discarded');
   }
 
   private emit(broadcast = true) {
@@ -167,7 +182,8 @@ export class OfflineQueue {
       data: input.data,
       staffId: input.staffId,
       staffName: input.staffName,
-      ...(input.pin ? { pin: input.pin } : {}),
+      ...(input.pinEncrypted ? { pinEncrypted: input.pinEncrypted } : {}),
+      ...(input.pinTyped ? { pinTyped: true } : {}),
       recordedAt: input.recordedAt ?? new Date().toISOString(),
       summary: input.summary,
       ...(start ? { dependsOn: start.id } : {}),
@@ -185,18 +201,33 @@ export class OfflineQueue {
     await this.save({ ...i, status: 'queued', error: undefined, nextAttemptAt: undefined });
   }
 
-  /** Descarta EXPRESAMENTE un registro que no se pudo enviar (nunca se hace solo). */
-  async discard(id: string): Promise<void> {
+  /**
+   * Descarta EXPRESAMENTE un registro que no ha llegado al servidor (nunca se hace solo): queda una línea
+   * «Descartado por … a las …» en la lista (sin datos ni PIN) hasta que se quiten los enviados.
+   */
+  async discard(id: string, by: string | null = null): Promise<void> {
     const i = this.items.get(id);
-    if (!i || i.status === 'sending') return;
-    await this.remove(id);
+    if (!i || i.status === 'sending' || i.status === 'sent' || i.status === 'discarded') return;
+    const { pinEncrypted: _p, ...rest } = i;
+    await this.save({ ...rest, data: {}, status: 'discarded', discardedBy: by, discardedAt: new Date().toISOString(), error: undefined });
   }
 
-  /** Quita de la lista los ya enviados (los de hace más de `olderThanMs`). */
+  /** H5: borra todos los PIN cifrados de esta cola (al desvincular o revocar la tablet). */
+  async wipePins(): Promise<void> {
+    await this.ready;
+    for (const i of [...this.items.values()]) {
+      if (!i.pinEncrypted) continue;
+      const { pinEncrypted: _p, ...rest } = i;
+      await this.save(rest);
+    }
+  }
+
+  /** Quita de la lista los ya enviados y los descartados (los de hace más de `olderThanMs`). */
   async clearSent(olderThanMs = 0): Promise<void> {
     const limit = Date.now() - olderThanMs;
     for (const i of [...this.items.values()]) {
-      if (i.status === 'sent' && (!i.sentAt || Date.parse(i.sentAt) <= limit)) await this.remove(i.id);
+      const at = i.status === 'sent' ? i.sentAt : i.status === 'discarded' ? i.discardedAt : null;
+      if ((i.status === 'sent' || i.status === 'discarded') && (!at || Date.parse(at) <= limit)) await this.remove(i.id);
     }
   }
 
@@ -219,7 +250,7 @@ export class OfflineQueue {
   }
 
   private async flushLocked(send: Sender): Promise<FlushResult> {
-    const result: FlushResult = { sent: 0, failed: 0, remaining: 0 };
+    const result: FlushResult = { sent: 0, failed: 0, remaining: 0, unverified: [] };
     await this.clearSent(SENT_RETENTION_MS);
     const todo = this.pending().filter((i) => i.status === 'queued');
     for (const original of todo) {
@@ -245,7 +276,8 @@ export class OfflineQueue {
       await this.save({ ...item, status: 'sending', attempts: item.attempts + 1 });
       try {
         const rec = await send({ ...item, data }, { offline: true, clientRecordedAt: item.recordedAt, clientSentAt: new Date().toISOString() });
-        const { pin: _pin, ...rest } = item;
+        const { pinEncrypted: _pin, ...rest } = item;
+        if (rec.signatureUnverified) result.unverified.push(item.staffName ?? '—');
         await this.save({
           ...rest,
           data,
@@ -263,25 +295,33 @@ export class OfflineQueue {
           result.stopped = 'network';
           break;
         }
+        // H1: la sesión es de otra cuenta: espera (sin error ni reintentos) a que vuelva a entrar su dueño.
+        if (err instanceof ApiError && err.code === 'QUEUE_OWNER_MISMATCH') {
+          await this.save({ ...item, status: 'queued', error: { code: err.code, message: err.message } });
+          result.stopped = 'owner';
+          break;
+        }
         if (err instanceof ApiError && err.code === 'UNAUTHENTICATED') {
           await this.save({ ...back, status: 'queued', error: { code: err.code, message: err.message } });
           result.stopped = 'auth';
           break;
         }
-        if (err instanceof ApiError && (err.status === 429 || err.code === 'RATE_LIMITED') && err.code !== 'PIN_LOCKED') {
+        if (err instanceof ApiError && (err.status === 429 || err.code === 'RATE_LIMITED') && err.code !== 'PIN_LOCKED' && err.code !== 'UNVERIFIED_LIMIT') {
           await this.save({ ...back, status: 'queued', nextAttemptAt: Date.now() + (err.retryAfter ?? 30) * 1000 });
           result.stopped = 'rate';
           break;
         }
         if (err instanceof ApiError && err.status >= 500) {
           const wait = Math.min(BACKOFF_MAX_MS, 5_000 * 2 ** Math.min(back.attempts, 6));
-          await this.save({ ...back, status: 'queued', nextAttemptAt: Date.now() + wait, error: { code: err.code, message: err.message } });
+          await this.save({ ...back, status: 'queued', nextAttemptAt: Date.now() + wait, error: { code: err.code, message: err.message, status: err.status } });
           result.stopped = 'server';
           break;
         }
         const code = err instanceof ApiError ? err.code : 'ERROR';
         const message = err instanceof ApiError ? err.message : 'Error inesperado al enviarlo.';
-        await this.save({ ...back, status: 'error', error: { code, message } });
+        // Error definitivo: queda con su motivo; el PIN cifrado se borra (al reintentar llegará sin firma).
+        const { pinEncrypted: _p, ...noPin } = back;
+        await this.save({ ...noPin, status: 'error', error: { code, message, status: err instanceof ApiError ? err.status : undefined } });
         result.failed++;
       }
     }
@@ -305,7 +345,29 @@ export function getQueue(owner: string): OfflineQueue {
 export async function queueOwners(prefix: string): Promise<string[]> {
   const kv = await offlineDb();
   const all = await kv.getAll<QueueItem>('queue');
-  return [...new Set(all.filter((i) => i?.owner?.startsWith(prefix) && i.status !== 'sent').map((i) => i.owner))];
+  return [...new Set(all.filter((i) => i?.owner?.startsWith(prefix) && i.status !== 'sent' && i.status !== 'discarded').map((i) => i.owner))];
+}
+
+/** H5: al desvincular o revocar la tablet, fuera TODOS los PIN cifrados de sus colas (los registros se quedan). */
+export async function wipeKioskPins(): Promise<void> {
+  const kv = await offlineDb();
+  for (const i of await kv.getAll<QueueItem>('queue')) {
+    if (!i?.owner?.startsWith('kiosk:') || !i.pinEncrypted) continue;
+    const { pinEncrypted: _p, ...rest } = i;
+    await kv.put('queue', i.id, rest);
+  }
+  for (const q of queues.values()) if (q.owner.startsWith('kiosk:')) await q.reload();
+  channel?.postMessage({ owner: '*' });
+}
+
+/**
+ * H1: ¿hay registros de la web pendientes de OTRAS cuentas en este dispositivo? Solo el número (nunca su
+ * contenido): se avisa de forma neutra en la pantalla de entrar y en la lista de pendientes.
+ */
+export async function otherAccountsPending(userId: string | null): Promise<number> {
+  const kv = await offlineDb();
+  const all = await kv.getAll<QueueItem>('queue');
+  return all.filter((i) => i?.owner?.startsWith('web:') && (!userId || !i.owner.startsWith(`web:${userId}:`)) && i.status !== 'sent' && i.status !== 'discarded').length;
 }
 
 /** Olvida las colas abiertas en esta pestaña (pruebas y «Reiniciar demo»; no borra nada del almacén). */
@@ -315,10 +377,13 @@ export function forgetQueueInstances(): void {
 
 export const kioskOwner = (orgId: string) => `kiosk:${orgId}`;
 export const webOwner = (userId: string, orgId: string) => `web:${userId}:${orgId}`;
+/** Usuario dueño de una cola web (`web:<usuario>:<local>`). */
+export const ownerUserId = (owner: string) => (owner.startsWith('web:') ? (owner.split(':')[1] ?? null) : null);
 
 export const QUEUE_STATUS_LABELS: Record<QueueStatus, string> = {
   queued: 'En cola',
   sending: 'Enviando…',
   sent: 'Enviado',
   error: 'No se ha podido enviar',
+  discarded: 'Descartado',
 };

@@ -7,6 +7,7 @@ import { DemoError } from './errors';
 import { resolve, runDemoMaintenance, type DemoResponse } from './routes';
 import { getDb, persist } from './store';
 import { demoOnline } from '../offline';
+import { demoDecryptPin, demoPinKeyReady } from './pinKey';
 
 /** Retardo simulado de red: lo justo para que se vean los estados de carga. */
 const LATENCY_MS = 120;
@@ -74,5 +75,19 @@ export async function demoFetch(input: string, init: RequestInit = {}): Promise<
   });
   // «Simular sin conexión» (o la red caída de verdad): la petición falla como fetch sin red.
   if (!demoOnline.get()) throw new TypeError('Failed to fetch');
-  return toResponse(handle((init.method ?? 'GET').toUpperCase(), input, { headers: init.headers, body: init.body }));
+  await demoPinKeyReady;
+  let body = init.body;
+  // H5: el PIN cifrado de la cola de la tablet se descifra aquí (la API simulada es síncrona).
+  if (/^\/api\/kiosk\/records$/.test(input) && typeof body === 'string' && body.includes('"pinEncrypted"')) {
+    const b = JSON.parse(body) as { pinEncrypted?: string; pin?: string; staffId: string; type: string; data: unknown };
+    const key = new Headers(init.headers).get('Idempotency-Key') ?? '';
+    const pin = b.pinEncrypted ? await demoDecryptPin(b.pinEncrypted, key, { staffId: b.staffId, type: b.type, data: b.data }) : null;
+    if (pin === 'mismatch') {
+      return toResponse({ status: 400, json: { error: { code: 'VALIDATION_ERROR', message: 'El PIN cifrado no corresponde a este registro', details: [{ path: 'pinEncrypted', message: 'El PIN cifrado no corresponde a este registro' }] } } });
+    }
+    delete b.pinEncrypted;
+    if (pin) b.pin = pin;
+    body = JSON.stringify(b);
+  }
+  return toResponse(handle((init.method ?? 'GET').toUpperCase(), input, { headers: init.headers, body }));
 }

@@ -1,3 +1,5 @@
+import { announceSession } from '@/lib/sessionChannel';
+import { otherAccountsPending } from '@/lib/offlineQueue';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
@@ -32,6 +34,27 @@ function postOnce<T>(url: string, token: string): Promise<T> {
 
 const linkClass = 'font-semibold text-brand-strong underline underline-offset-4 hover:no-underline dark:text-brand';
 
+/**
+ * Pulido 2C: al entrar, recordar que en este dispositivo hay registros anotados sin conexión sin enviar
+ * (solo el número, sin contenido: pueden ser de otra cuenta). Se envían cuando entra quien los anotó.
+ */
+function DevicePendingNotice() {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    void otherAccountsPending(null).then((x) => alive && setN(x));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  if (n === 0) return null;
+  return (
+    <Callout tone="info" icon="upload" className="mb-5" title={n === 1 ? 'Hay 1 registro sin enviar en este dispositivo' : `Hay ${n} registros sin enviar en este dispositivo`}>
+      <span data-testid="login-device-pending">Se anotaron sin conexión y se enviarán cuando entre la cuenta que los anotó.</span>
+    </Callout>
+  );
+}
+
 // ---------------------------------------------------------------------------
 export function LoginPage() {
   const [params] = useSearchParams();
@@ -59,6 +82,8 @@ export function LoginPage() {
     try {
       await api.post('/api/auth/login', parsed.data, { silentAuth: true });
       storage.setSessionHint(true);
+      // H1: las demás pestañas vuelven a preguntar quién tiene la sesión.
+      announceSession('login');
       await qc.invalidateQueries({ queryKey: keys.account });
       navigate(next, { replace: true });
     } catch (err) {
@@ -76,6 +101,7 @@ export function LoginPage() {
       ) : null}
       {params.get('emailActualizado') ? <Callout tone="ok" className="mb-5" title={EMAIL_UPDATED_MESSAGE} live="polite" /> : null}
       {params.get('salida') ? <Callout tone="ok" className="mb-5" title="Has cerrado sesión" live="polite" /> : null}
+      <DevicePendingNotice />
       <PlatformNote id="login" />
       <form onSubmit={onSubmit} noValidate className="space-y-4">
         <Field label="Email" error={errors.email}>
@@ -537,6 +563,7 @@ export function InvitationPage() {
       // aunque falle, se limpia el estado local
     }
     storage.setSessionHint(false);
+    announceSession('logout');
     // El token sigue en memoria (pendingInvitationToken): tras entrar se vuelve a esta página.
     qc.removeQueries();
     navigate('/entrar?next=%2Finvitacion', { replace: true, state: { email: preview.email } });

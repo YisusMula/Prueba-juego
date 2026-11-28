@@ -321,7 +321,7 @@ describe('2C transparencia: PDF y CSV', () => {
     const skew = await mk({ pin: '0000', clientRecordedAt: iso(now - min(60)), clientSentAt: iso(now - min(45)) });
     const rows = await ctx.deps.db.selectFrom('records').selectAll().where('organization_id', '=', o.org.id).orderBy('seq').execute();
     const rr = (id: string) => ({ ...rows.find((x) => x.id === id)!, amended_by: null }) as ReportRecord;
-    expect(notes(rr(ok.id), 'Europe/Madrid')).toBe('Anotado sin conexión a las 23:50 del 10/11/2026 · recibido a las 00:10 del 11/11/2026');
+    expect(notes(rr(ok.id), 'Europe/Madrid')).toBe('Anotado sin conexión a las 23:50 del 10/11/2026 · recibido a las 00:10 del 11/11/2026 · Cuenta en el día del hecho aunque se recibió el 11/11/2026');
     expect(notes(rr(late.id), 'Europe/Madrid')).toMatch(/^Anotado sin conexión hace más de 30 h \(fuera de plazo\); el dispositivo indicaba las 18:10 del 09\/11\/2026/);
     const skewNote = notes(rr(skew.id), 'Europe/Madrid');
     expect(skewNote).toMatch(/Anotado sin conexión a las 23:55 del 10\/11\/2026 · recibido a las 00:10 del 11\/11\/2026 · reloj del dispositivo desajustado \(45 min atrasado\)/);

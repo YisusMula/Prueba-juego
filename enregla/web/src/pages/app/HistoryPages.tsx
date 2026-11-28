@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { COOKING_PROCESS_LABELS, RECEPTION_CATEGORY_LABELS, RECORD_TYPES, RECORD_TYPE_LABELS, offlineNote, unverifiedSignatureNote } from '@shared/schemas';
+import { COOKING_PROCESS_LABELS, RECEPTION_CATEGORY_LABELS, RECORD_TYPES, RECORD_TYPE_LABELS, offlineBadge, offlineNote, UNVERIFIED_SIGNATURE_LABELS } from '@shared/schemas';
 import { orgApi, useRecord, useRecords, type RecordFilters } from '@/api/queries';
 import { isApiError } from '@/api/client';
 import type { AppRecord, RecordType } from '@/api/types';
@@ -162,7 +162,7 @@ function RecordRow({ record: r, tz, to }: { record: AppRecord; tz: string; to: s
           {r.amendsRecordId ? <Badge tone="info" icon="pencil">Corrección</Badge> : null}
           {r.offline ? (
             <Badge tone={r.offline.status !== 'ok' || r.offline.clockSkewed ? 'warn' : 'info'} icon="wifiOff">
-              {r.offline.status === 'late' ? 'Sin conexión · fuera de plazo' : r.offline.status === 'inconsistent' ? 'Sin conexión · hora incoherente' : r.offline.clockSkewed ? 'Sin conexión · reloj desajustado' : 'Sin conexión'}
+              {offlineBadge(r.offline)}
             </Badge>
           ) : null}
           {r.signatureUnverified ? <Badge tone="bad" icon="alert">Firma sin verificar</Badge> : null}
@@ -460,13 +460,28 @@ function RecordDetail({ recordId }: { recordId: string }) {
           </Callout>
         ) : null}
         {r.offline ? (
-          <Callout tone={r.offline.status !== 'ok' || r.offline.clockSkewed ? 'warn' : 'info'} icon="wifiOff" title="Anotado sin conexión">
+          // M6: un solo texto (sin título que lo repita).
+          <Callout tone={r.offline.status !== 'ok' || r.offline.clockSkewed ? 'warn' : 'info'} icon="wifiOff">
             <span data-testid="record-offline">{offlineNote(r.offline, tz)}.</span>
+          </Callout>
+        ) : amends?.offline ? (
+          // M7: la corrección conserva a la vista que el registro original se anotó sin conexión.
+          <Callout tone="info" icon="wifiOff">
+            <span data-testid="record-offline-original">El registro original: {offlineNote(amends.offline, tz).replace(/^Anotado/, 'anotado')}.</span>
           </Callout>
         ) : null}
         {r.signatureUnverified ? (
-          <Callout tone="bad" icon="alert" title="Firma no verificada al sincronizar">
-            <span data-testid="record-unverified">{unverifiedSignatureNote(r.signatureUnverified)}.</span>
+          <Callout tone="bad" icon="alert">
+            <span data-testid="record-unverified">
+              El PIN no se pudo comprobar al enviarlo ({UNVERIFIED_SIGNATURE_LABELS[r.signatureUnverified]}), así que no consta quién lo hizo.
+              {r.claimedStaff ? (
+                <>
+                  {' '}
+                  En la tablet se eligió a <strong>{r.claimedStaff.name}</strong> (sin verificar).
+                </>
+              ) : null}{' '}
+              Corrígelo indicando quién lo hizo.
+            </span>
           </Callout>
         ) : null}
         {mode === 'view' ? (
@@ -487,6 +502,7 @@ function RecordDetail({ recordId }: { recordId: string }) {
                 <dt className="text-ink-muted">Registrado desde</dt>
                 <dd className="font-semibold">
                   {r.deviceId ? 'Tablet de cocina' : r.user ? `La web, con la cuenta de ${r.user.name}` : '—'}
+                  {r.offline ? ' (anotado sin conexión)' : amends?.offline ? ' (el original se anotó sin conexión en la tablet)' : ''}
                 </dd>
               </div>
               <div>

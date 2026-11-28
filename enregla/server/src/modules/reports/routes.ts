@@ -207,6 +207,7 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
         // Días y tareas sin registrar, con un tope (el PDF dice cuántas faltan si se supera).
         missingDays: compliance.days.filter((d) => d.missing.length > 0).map((d) => ({ date: d.date, items: d.missing })),
         offline: await periodOfflineSummary(db, ctx.org, q.from, q.to),
+        correctedLater: compliance.overall.correctedLater ?? 0,
       };
       await audit(db, { event: 'report.generated', organizationId: ctx.org.id, userId: ctx.userId, ip: req.ip, metadata: { format: 'pdf', from: q.from, to: q.to, types: q.types } });
       const job: PdfJob = {

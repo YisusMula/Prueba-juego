@@ -13,9 +13,10 @@ if [ -e kiosk-pin.env ]; then
   echo "deploy/secrets/kiosk-pin.env ya existe: no se toca nada." >&2
   exit 1
 fi
-KEY="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 2>/dev/null | awk 'BEGIN{ORS="\\n"} {print}')"
+# Una sola línea, con \n (dos caracteres) en lugar de cada salto de línea.
+KEY="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 2>/dev/null | tr '\n' '|' | sed 's/|/\\n/g')"
 {
   echo "# Generado por deploy/generate-kiosk-pin-key.sh. Solo para la app (PIN cifrado de la tablet sin conexión)."
-  echo "KIOSK_PIN_PRIVATE_KEY=\"$KEY\""
+  printf 'KIOSK_PIN_PRIVATE_KEY="%s"\n' "$KEY"
 } > kiosk-pin.env
 echo "Creado deploy/secrets/kiosk-pin.env (permisos 600). Guárdalo en tu gestor de contraseñas."

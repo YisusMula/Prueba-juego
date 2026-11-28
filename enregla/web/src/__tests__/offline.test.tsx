@@ -17,13 +17,17 @@ import { coolingsWithQueue, pendingToday, syncResultMessage } from '@/features/o
 import { configurePlatform, platform } from '@/lib/platform';
 import { storage } from '@/lib/storage';
 import { KioskPage } from '@/pages/kiosk/Kiosk';
-import { handle, toResponse } from '@/demo/server';
+import { demoFetch, handle } from '@/demo/server';
 import { getDb, resetDb } from '@/demo/server/store';
 import type { Account, TodayTasks } from '@/api/types';
 
+/** Almacén en memoria que se comporta como IndexedDB (persistente) para las pruebas de la tablet. */
+class PersistentKV extends MemoryKV {
+  override readonly persistent = true;
+}
 let kv: MemoryKV;
 beforeEach(() => {
-  kv = new MemoryKV();
+  kv = new PersistentKV();
   setOfflineDbForTests(kv);
   forgetQueueInstances();
   resetOfflineCacheForTests();
@@ -39,23 +43,23 @@ const temp = (value: number) => ({ type: 'temperatura' as const, data: { equipme
 describe('OfflineQueue', () => {
   it('envía en orden (FIFO) con su clave, la hora de anotación y la de envío; borra el PIN al enviarlo', async () => {
     const q = new OfflineQueue('kiosk:o1', Promise.resolve(kv));
-    const a = await q.enqueue({ ...temp(1), pin: '1234', recordedAt: '2026-11-10T22:50:00.000Z' });
+    const a = await q.enqueue({ ...temp(1), pinEncrypted: 'CIFRADO', pinTyped: true, recordedAt: '2026-11-10T22:50:00.000Z' });
     const b = await q.enqueue(temp(2));
     const c = await q.enqueue(temp(3));
     expect(q.pending().map((i) => i.id)).toEqual([a.id, b.id, c.id]);
     const calls: { id: string; meta: object; pin?: string }[] = [];
     const send: Sender = async (item, meta) => {
-      calls.push({ id: item.id, meta, pin: item.pin });
+      calls.push({ id: item.id, meta, pin: item.pinEncrypted });
       return rec(`srv-${item.id}`);
     };
     const r = await q.flush(send);
     expect(r).toMatchObject({ sent: 3, failed: 0, remaining: 0 });
     expect(calls.map((x) => x.id)).toEqual([a.id, b.id, c.id]);
-    expect(calls[0]!.pin).toBe('1234');
+    expect(calls[0]!.pin).toBe('CIFRADO');
     expect(calls[0]!.meta).toMatchObject({ offline: true, clientRecordedAt: '2026-11-10T22:50:00.000Z' });
     expect(Date.parse((calls[0]!.meta as { clientSentAt: string }).clientSentAt)).toBeGreaterThan(Date.now() - 5_000);
-    const stored = await kv.getAll<{ id: string; pin?: string; status: string }>('queue');
-    expect(stored.every((i) => i.status === 'sent' && i.pin === undefined)).toBe(true);
+    const stored = await kv.getAll<{ id: string; pinEncrypted?: string; status: string }>('queue');
+    expect(stored.every((i) => i.status === 'sent' && i.pinEncrypted === undefined)).toBe(true);
     // Otra vuelta no reenvía nada (sin duplicados).
     expect((await q.flush(send)).sent).toBe(0);
     expect(calls).toHaveLength(3);
@@ -88,7 +92,11 @@ describe('OfflineQueue', () => {
     expect(q.list().find((i) => i.id === b.id)?.status).toBe('error');
     await q.retry(b.id);
     expect(q.list().find((i) => i.id === b.id)?.status).toBe('queued');
-    await q.discard(b.id);
+    await q.discard(b.id, 'Ana');
+    // I1: queda una línea «Descartado por Ana» (sin datos), fuera de los pendientes.
+    expect(q.list().find((i) => i.id === b.id)).toMatchObject({ status: 'discarded', discardedBy: 'Ana', data: {} });
+    expect(q.pending().some((i) => i.id === b.id)).toBe(false);
+    await q.clearSent();
     expect(q.list().find((i) => i.id === b.id)).toBeUndefined();
   });
 
@@ -221,7 +229,7 @@ describe('«API» de la demo sin conexión (como el servidor, migración 0014)',
     const ana = db.staff.find((s) => s.orgId === orgId && s.name === 'Ana Martín')!;
     const r = send<{ record: AppRecord }>('POST', '/api/kiosk/records', { staffId: ana.id, pin: '0000', type: 'temperatura', data: { equipmentId: eq.id, value: 3 }, offline: true, clientRecordedAt: iso(now - 60_000), clientSentAt: iso(now) }, auth);
     expect(r.status).toBe(201);
-    expect(r.json.record).toMatchObject({ staff: null, signatureUnverified: 'invalid_pin', signature: 'Firma no verificada al sincronizar' });
+    expect(r.json.record).toMatchObject({ staff: null, signatureUnverified: 'invalid_pin', signature: 'Firma no verificada al enviar', claimedStaff: { name: 'Ana Martín' } });
     expect(get<TodayTasks>(`/api/orgs/${orgId}/tasks/today`).json.alerts.some((a) => a.kind === 'firma_no_verificada')).toBe(true);
     // Con conexión, el PIN incorrecto sigue sin guardar nada.
     expect(send('POST', '/api/kiosk/records', { staffId: ana.id, pin: '0000', type: 'temperatura', data: { equipmentId: eq.id, value: 3 } }, auth).status).toBe(401);
@@ -258,9 +266,10 @@ describe('tablet sin conexión', () => {
     const token = 'kd_' + 'Y'.repeat(43);
     db.devices.push({ id: crypto.randomUUID(), orgId: org.id, name: 'Tablet', token, createdBy: db.users[0]!.id, createdAt: Date.now(), lastUsedAt: null, revokedAt: null });
     storage.setKioskToken(token);
+    // demoFetch: como el servidor, descifra el PIN cifrado de la cola (H5) antes de la API simulada.
     const fetchMock = vi.fn(async (url: string, init: RequestInit = {}) => {
       if (!online) throw new TypeError('Failed to fetch');
-      return toResponse(handle((init.method ?? 'GET').toUpperCase(), url, { headers: init.headers, body: init.body }));
+      return demoFetch(url, init);
     });
     vi.stubGlobal('fetch', fetchMock);
     const before = db.records.length;
@@ -299,10 +308,10 @@ describe('tablet sin conexión', () => {
     expect(created).toMatchObject({ staffId: null, unverifiedSignature: 'invalid_pin' });
     expect(created.offline?.status).toBe('ok');
     await waitFor(() => expect(screen.queryByTestId('offline-pending')).toBeNull());
-    const stored = await kv.getAll<{ pin?: string; status: string }>('queue');
+    const stored = await kv.getAll<{ pinEncrypted?: string; status: string }>('queue');
     expect(stored).toHaveLength(1);
     expect(stored[0]).toMatchObject({ status: 'sent' });
-    expect(stored[0]!.pin).toBeUndefined();
+    expect(stored[0]!.pinEncrypted).toBeUndefined();
   }, 20_000);
 });
 

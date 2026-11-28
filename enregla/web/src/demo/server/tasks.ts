@@ -2,7 +2,7 @@
  * Tareas de hoy, alertas y cumplimiento: la misma lógica que `server/src/modules/tasks/service.ts`,
  * sobre las tablas en memoria de la demo.
  */
-import { effectiveReferenceValues, esNumber, REMEASURE_ACTION, REMEASURE_MINUTES, UNVERIFIED_SIGNATURE_LABELS, unverifiedRecordLabel } from '@shared/schemas';
+import { effectiveReferenceValues, esNumber, REMEASURE_ACTION, REMEASURE_MINUTES, UNVERIFIED_SIGNATURE_LABELS, offlineTime, unverifiedRecordSummary } from '@shared/schemas';
 import type { AlertKind, Compliance, CustomFrequency, MissingTask, OpenCooling, TodayTasks, VerificationSnapshot } from '@/api/types';
 import type { DemoState, DOrg, DRecord, EquipmentState, PlanState, TemplateState } from './state';
 import { latestVersion } from './records';
@@ -160,7 +160,7 @@ export function computeToday(db: DemoState, org: DOrg, now = Date.now()): TodayT
     verified: db.verifications.some((v) => v.orgId === org.id && v.from <= lastWeek.from && v.to >= lastWeek.to),
   };
 
-  const alerts = computeAlerts(live, startToday, endToday);
+  const alerts = computeAlerts(live, startToday, endToday, tz);
   // Aviso «cada N meses» (p. ej. verificación de termómetros).
   for (const t of allTemplates.filter((x) => x.reminderMonths != null)) {
     const last = live.filter((r) => r.customTemplateId === t.id).sort((a, b) => b.effectiveAt - a.effectiveAt)[0];
@@ -224,18 +224,26 @@ export function openCoolings(db: DemoState, org: DOrg, now = Date.now()): OpenCo
     });
 }
 
-function computeAlerts(live: DRecord[], startToday: number, endToday: number): TodayTasks['alerts'] {
+function computeAlerts(live: DRecord[], startToday: number, endToday: number, tz = 'Europe/Madrid'): TodayTasks['alerts'] {
   const desc = (a: DRecord, b: DRecord) => b.effectiveAt - a.effectiveAt;
   const todays = live.filter((r) => r.alert && r.type !== 'incidencia' && r.effectiveAt >= startToday && r.effectiveAt < endToday).sort(desc).slice(0, 50);
   const openIncidents = live.filter((r) => r.type === 'incidencia' && r.alert).sort(desc).slice(0, 50);
-  const out: { kind: AlertKind; recordId: string; message: string; createdAt: string }[] = [];
-  // 2C: firma de la tablet no verificada al sincronizar (como el servidor): hasta que se corrija.
-  for (const r of live.filter((x) => x.unverifiedSignature).sort(desc).slice(0, 50)) {
-    out.push({
-      kind: 'firma_no_verificada',
+  const out: { kind: AlertKind; recordId: string; message: string; createdAt: string; count?: number; records?: { recordId: string; createdAt: string; message: string }[] }[] = [];
+  // 2C: firma de la tablet no verificada al enviar (como el servidor): UNA alerta con el recuento y la lista.
+  const unv = live.filter((x) => x.unverifiedSignature).sort(desc);
+  if (unv.length > 0) {
+    const records = unv.slice(0, 50).map((r) => ({
       recordId: r.id,
       createdAt: iso(r.effectiveAt),
-      message: `${unverifiedRecordLabel(r.type)} anotado sin conexión con la firma sin verificar (${UNVERIFIED_SIGNATURE_LABELS[r.unverifiedSignature!]}): corrígelo indicando quién lo hizo`,
+      message: `${unverifiedRecordSummary(r.type, r.data)} a las ${offlineTime(new Date(r.effectiveAt), tz)}${r.claimedStaffName ? ` · decía ser ${r.claimedStaffName}` : ''} (${UNVERIFIED_SIGNATURE_LABELS[r.unverifiedSignature!]})`,
+    }));
+    out.push({
+      kind: 'firma_no_verificada',
+      recordId: unv[0]!.id,
+      createdAt: iso(unv[0]!.effectiveAt),
+      count: unv.length,
+      records,
+      message: unv.length === 1 ? `1 registro anotado sin conexión con la firma sin verificar: ${records[0]!.message}. Corrígelo indicando quién lo hizo` : `${unv.length} registros anotados sin conexión con la firma sin verificar: corrígelos indicando quién los hizo`,
     });
   }
   for (const r of todays) {

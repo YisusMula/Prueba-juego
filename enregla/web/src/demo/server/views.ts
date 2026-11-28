@@ -197,5 +197,6 @@ export function recordView(db: DemoState, r: DRecord): AppRecord {
         }
       : null,
     signatureUnverified: r.unverifiedSignature ?? null,
+    claimedStaff: r.claimedStaffId ? { id: r.claimedStaffId, name: r.claimedStaffName ?? '' } : null,
   } as AppRecord;
 }

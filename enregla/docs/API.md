@@ -142,6 +142,7 @@ Todas las respuestas 429 llevan `Retry-After` (segundos) y un `error.message` en
 | Reautenticación (cambiar contraseña/email, borrar cuenta/local) por usuario | 10 / 15 min |
 | Carta pública por IP | 120 / min |
 | Kiosko por dispositivo | 600 / min; **PIN erróneos 20 / 15 min** (todas las personas; solo cuentan los fallos y un PIN correcto siempre entra, §22) |
+| Registros de la tablet que acaban SIN firma (PIN sin verificar desde la cola sin conexión) por dispositivo (NUEVO, 2C) | 20 / hora → 429 `UNVERIFIED_LIMIT` (§28.5) |
 | Alta de registros y enmiendas (web) por usuario y local | 120 / min |
 | Alta de registros (kiosko) por dispositivo | 120 / min |
 | Correcciones desde la tablet por dispositivo (NUEVO) | 20 / 10 min (además del límite de altas y de los de PIN) |
@@ -1113,3 +1114,28 @@ signatureUnverified: null | 'invalid_pin' | 'locked' | 'inactive' | 'pin_require
 - La cola es del dispositivo (IndexedDB; en memoria si no está disponible) y tiene dueño: `kiosk:<local>` o `web:<usuario>:<local>`. En la web nunca se envía con la sesión de otro usuario; si la sesión caduca, espera al siguiente inicio de sesión del **mismo** usuario. Al cerrar sesión con registros pendientes se avisa (se quedan en el dispositivo, ligados a esa cuenta).
 - Sin conexión funcionan Hoy, Registrar (todos los tipos) y la lista de pendientes. Correcciones (tablet y web), verificación del responsable, salir o desvincular la tablet, desbloquear un PIN, ajustes, informes y facturación necesitan conexión y se muestran deshabilitados con la explicación.
 - El service worker solo guarda la app (nunca respuestas de `/api`); la app guarda aparte, con lista blanca, lo que necesitan Hoy y los formularios (ver `web/src/lib/offlineCache.ts`).
+
+## 28. Evaluación del bloque B (sin conexión, migración `0015`)
+
+### 28.1 La cola web solo se envía con la sesión de su dueño (H1)
+- `POST /api/orgs/{orgId}/records` acepta la cabecera **`X-Queue-Owner: <id del usuario que anotó>`** (la manda la cola de la web). Si no coincide con el usuario de la sesión → **409 `QUEUE_OWNER_MISMATCH`** y no se guarda nada (la `Idempotency-Key` no se consume). Mal formada → 400 (`path: X-Queue-Owner`). Sin cabecera, nada cambia.
+- El cliente, además, pregunta `GET /api/account` antes de cada envío de la cola y no envía si la sesión es de otra cuenta; las pestañas se avisan de inicio y cierre de sesión (BroadcastChannel y evento `storage`). A otra cuenta solo se le dice cuántos registros pendientes de otros hay en el dispositivo, nunca su contenido.
+
+### 28.2 Registros sin conexión recibidos otro día (H2)
+Un registro `offline` cuya recepción (`createdAt`) cae en un día local posterior al del hecho (`effectiveAt`) cuenta en su día, pero se señala igual que una corrección tardía: `correctedLater` (Hoy, `GET /tasks/compliance` por día y en total) significa ahora «completada con un registro que llegó otro día (corrección o anotado sin conexión)». En el PDF: sección «Cumplimiento completado con registros posteriores», fila nueva en el resumen («Tareas cumplidas con un registro que llegó otro día») y, en Notas del registro, «Cuenta en el día del hecho aunque se recibió el DD/MM/AAAA».
+
+### 28.3 Cierre de enfriamiento anterior a su inicio (H3)
+Si la hora observada del cierre es anterior al inicio, la base de datos lo marca `offline.status = 'inconsistent'` (fecha del hecho = recepción) y la API mide la duración **hasta la recepción**: `data.observedBeforeStart: true`, `endedAt = createdAt`, `minutes`, `overTime` y la acción correctora obligatoria si pasa del tiempo máximo. El PDF lo dice en Notas.
+
+### 28.4 PIN cifrado en la cola de la tablet (H5)
+- `GET /api/kiosk/context` devuelve **`pinPublicKey`** (SPKI DER en base64, RSA). La tablet cifra el PIN tecleado sin conexión con RSA-OAEP (SHA-256) junto con una huella que lo liga al registro: `encryptOfflinePin(pinPublicKey, pin, idempotencyKey, { staffId, type, data })` (`schemas`). En la cola solo se guarda cifrado.
+- `POST /api/kiosk/records` acepta **`pinEncrypted`** (solo con `offline: true` e `Idempotency-Key`; si no → 400). El servidor lo descifra (clave vigente o la anterior); si no corresponde a esa clave y esos datos → **400** (`path: pinEncrypted`); si no se puede descifrar → el registro llega sin firma (`signatureUnverified: 'pin_required'`, «sin PIN o PIN ilegible»). `pinEncrypted` no entra en la huella de idempotencia.
+- La tablet borra el PIN cifrado al enviar, al pasar a error definitivo, al descartar y al desvincular o revocar la tablet.
+
+### 28.5 Registros sin firma (H6, I3)
+- Límite propio: **20 registros por hora y tablet** que acaben sin firma → **429 `UNVERIFIED_LIMIT`** (con `Retry-After`). En la cola queda como error visible con el motivo (no bloquea al resto).
+- La tablet guarda aparte a quién eligió: `Record.claimedStaff: { id, name } | null` (columnas `unverified_claimed_staff_id/_name`, el nombre lo pone la base de datos; solo en registros sin firma; **nunca** es el firmante: `staff` y `user` siguen a `null` y `signature` es «Firma no verificada al enviar»). En el PDF: «persona indicada en la tablet, sin verificar: …».
+- Hoy agrupa las alertas `firma_no_verificada` en **una** con `count` y `records: { recordId, createdAt, message }[]` (máx. 50), p. ej. «Cámara 1: 3 °C a las 19:14 del 28/11/2026 · decía ser Marta Gil (PIN incorrecto)».
+
+### 28.6 Textos
+`signature` de un registro sin firma: «Firma no verificada al enviar» (antes «al sincronizar»). Etiqueta del motivo `pin_required`: «sin PIN o PIN ilegible». `offlineBadge` dice «fuera de plazo (anotado hace más de N h)».

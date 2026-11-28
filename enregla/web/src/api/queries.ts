@@ -209,8 +209,10 @@ export const orgApi = (orgId: string) => ({
   base: base(orgId),
   /** `idempotencyKey`: la misma en los reintentos del mismo registro (API §1.7). 200 y 201 son éxito. */
   /** 2C: desde la cola sin conexión, con `offline`, `clientRecordedAt` y `clientSentAt` (hora del dispositivo). */
-  createRecord: (body: { type: RecordType; data: unknown; staffId?: string | null; offline?: true; clientRecordedAt?: string; clientSentAt?: string }, idempotencyKey?: string) =>
-    api.post<{ record: AppRecord }>(`${base(orgId)}/records`, body, { idempotencyKey }).then((r) => r.record),
+  createRecord: (body: { type: RecordType; data: unknown; staffId?: string | null; offline?: true; clientRecordedAt?: string; clientSentAt?: string }, idempotencyKey?: string, queueOwner?: string) =>
+    api
+      .post<{ record: AppRecord }>(`${base(orgId)}/records`, body, { idempotencyKey, ...(queueOwner ? { headers: { 'X-Queue-Owner': queueOwner } } : {}) })
+      .then((r) => r.record),
   amend: (recordId: string, body: { reason: string; data: unknown; staffId?: string | null }, idempotencyKey?: string) =>
     api.post<{ record: AppRecord }>(`${base(orgId)}/records/${recordId}/amendments`, body, { idempotencyKey }).then((r) => r.record),
 });

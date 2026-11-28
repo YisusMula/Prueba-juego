@@ -150,6 +150,9 @@ export type DRecord = {
   /** 2C: anotado sin conexión (como las columnas de la migración 0014 del servidor). */
   offline?: { recordedAt: number; sentAt: number; observedAt: number | null; skewSeconds: number; status: 'ok' | 'late' | 'inconsistent' } | null;
   unverifiedSignature?: 'invalid_pin' | 'locked' | 'inactive' | 'pin_required' | null;
+  /** I3: persona que eligió la tablet (sin verificar; nunca el firmante). */
+  claimedStaffId?: string | null;
+  claimedStaffName?: string | null;
 };
 export type DInvitation = { id: string; orgId: string; email: string; role: Role; invitedBy: string; expiresAt: number; createdAt: number };
 export type DAudit = { id: number; orgId: string; event: string; userId: string | null; ip: string | null; metadata: Record<string, unknown>; createdAt: number };
