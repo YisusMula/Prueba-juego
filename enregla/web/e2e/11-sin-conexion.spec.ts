@@ -295,6 +295,8 @@ test('web: sesión caducada con registros en la cola → esperan al siguiente in
   test.setTimeout(120_000);
   const ctx: BrowserContext = await browser.newContext({ locale: 'es-ES', timezoneId: 'Europe/Madrid', storageState: { cookies: [], origins: [] } });
   const page = await ctx.newPage();
+  // Tras la suite completa, el límite de logins por cuenta e IP puede estar agotado (otras pruebas entran mucho).
+  await ownerSql("DELETE FROM rate_limits WHERE key LIKE 'login:%'");
   await login(page);
   const { base, id } = await demoOrg(page);
   const eq = ((await (await page.request.get(`/api/orgs/${id}/equipment?limit=200`)).json()) as { items: { id: string; name: string }[] }).items.find((e) => e.name.includes('Cámara de verduras'))!;
@@ -313,6 +315,7 @@ test('web: sesión caducada con registros en la cola → esperan al siguiente in
   await expect(page).toHaveURL(/\/entrar\?.*caducada=1/, { timeout: 30_000 });
   expect(await marker()).toBe(before);
   // Vuelve a entrar el MISMO usuario: la cola se envía entonces (una vez).
+  await ownerSql("DELETE FROM rate_limits WHERE key LIKE 'login:%'");
   await page.getByLabel('Email').fill(DEMO.email);
   await page.getByLabel('Contraseña', { exact: true }).fill(DEMO.password);
   await page.getByRole('button', { name: 'Entrar', exact: true }).click();
