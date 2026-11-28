@@ -88,8 +88,13 @@ test('R7: PIN bloqueado 1 minuto; un responsable lo desbloquea en la tablet; Aju
   await k.getByRole('button', { name: 'Temperatura', exact: true }).click();
   await k.getByRole('button', { name: /Marta Gil/ }).click();
   for (let i = 0; i < 5; i++) {
+    // Esperar a la respuesta de cada intento antes de teclear el siguiente: si no, la pantalla vacía el
+    // PIN al llegar la respuesta anterior y se pierden cifras (fallo intermitente del test, no de la app).
+    await expect(k.getByRole('button', { name: 'Entrar' })).toBeDisabled();
     await keypad(k, '0000');
+    const answered = k.waitForResponse((r) => r.url().includes('/api/kiosk/verify-pin'));
     await k.getByRole('button', { name: 'Entrar' }).click();
+    await answered;
     if (i < 4) await expect(k.getByText('PIN incorrecto. Prueba otra vez.')).toBeVisible();
   }
   await expect(k.getByText(/El PIN de Marta Gil está bloqueado/)).toBeVisible();

@@ -597,8 +597,11 @@ export async function computeCompliance(db: DB, org: Organization, from: string,
     // Las semanales y mensuales se cumplen con un registro en cualquier día de su periodo, también
     // posterior al día que tocan (H-A2): se leen los registros hasta el final del mes de `last`
     // (como mucho, hasta hoy).
+    // La semana de `last` puede acabar en el mes siguiente (N1): se lee hasta el más tardío de los dos finales.
     const monthEndOfLast = periodEnd({ frequency: 'monthly' }, last);
-    const fetchLast = monthEndOfLast < today ? monthEndOfLast : today;
+    const weekEndOfLast = periodEnd({ frequency: 'weekly' }, last);
+    const periodsEnd = weekEndOfLast > monthEndOfLast ? weekEndOfLast : monthEndOfLast;
+    const fetchLast = periodsEnd < today ? periodsEnd : today;
 
     const tempCounts = await db
       .selectFrom('records as r')

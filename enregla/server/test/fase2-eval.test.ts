@@ -63,6 +63,10 @@ describe('H-A1 cocinado', () => {
     expect(ok.data).toMatchObject({ referenceTemp: 75, freshEgg: true, outOfRange: false });
     expect((await o.client.patch(o.base, { referenceValues: { cookingMinTemp: 60 } })).statusCode).toBe(400);
     expect(json(await o.client.patch(o.base, { referenceValues: { cookingMinTemp: 65 } })).organization.referenceValues.cookingMinTemp).toBe(65);
+    // B3: con huevo fresco nunca por debajo del cocinado normal (80/75 se rechaza; 80/80 vale).
+    expect((await o.client.patch(o.base, { referenceValues: { cookingMinTemp: 80, cookingEggMinTemp: 75 } })).statusCode).toBe(400);
+    expect((await o.client.patch(o.base, { referenceValues: { cookingMinTemp: 80, cookingEggMinTemp: 80 } })).statusCode).toBe(200);
+    expect((await o.client.patch(o.base, { referenceValues: { cookingEggMinTemp: 79 } })).statusCode).toBe(400);
     const pdf = pdfToText((await o.client.get(`${o.base}/reports/pdf?from=2026-11-10&to=2026-11-10&types=cocinado`)).rawPayload);
     expect(pdf).toContain('Referencia orientativa del local');
     expect(pdf).toContain('≥ 75 °C (huevo fresco)');
@@ -103,6 +107,25 @@ describe('H-A2 tareas semanales y mensuales', () => {
     expect(pdf).toMatch(/9 de noviembre de 2026.*Registro: Semanal lunes Pendiente esta semana/);
     expect(pdf).toMatch(/2 de noviembre de 2026.*Registro: Semanal lunes No consta en toda la semana/);
     expect(pdf).not.toMatch(/Semanal jueves No consta/);
+  });
+});
+
+describe('N1 semana que termina en el mes siguiente', () => {
+  it('una semanal hecha en su semana no sale como «no consta» en el PDF del mes en que tocaba', async () => {
+    const o = await setupOwner(ctx, 'n1@example.com');
+    // Semanal de los miércoles. Semana del 26/10 al 1/11: tocaba el miércoles 28/10, se hace el domingo 1/11.
+    const wed = json(await o.client.post(`${o.base}/custom-templates`, { name: 'Revisión semanal miércoles', kind: 'yesno', frequency: 'weekly', weekday: 3 })).template;
+    await backdateAll(o.org.id);
+    nowMs = at('2026-11-01');
+    expect((await o.client.post(`${o.base}/records`, { type: 'personalizado', data: { templateId: wed.id, answer: true } })).statusCode).toBe(201);
+    nowMs = FIXED_NOW.getTime();
+    const comp = json(await o.client.get(`${o.base}/tasks/compliance?from=2026-10-26&to=2026-10-31`));
+    const d28 = comp.days.find((x: { date: string }) => x.date === '2026-10-28');
+    expect(d28.missing.filter((m: { id: string }) => m.id === wed.id)).toEqual([]);
+    const pdf = pdfToText((await o.client.get(`${o.base}/reports/pdf?from=2026-10-01&to=2026-10-31&types=personalizado`)).rawPayload);
+    expect(pdf).not.toMatch(/28 de octubre de 2026 Registro: Revisión semanal miércoles/);
+    // Las semanas anteriores sin registro sí constan como no hechas.
+    expect(pdf).toMatch(/21 de octubre de 2026 Registro: Revisión semanal miércoles No consta en toda la semana/);
   });
 });
 
@@ -242,6 +265,15 @@ describe.skipIf(!APP_URL)('H-M5 nombres desnormalizados (rol real de la app)', (
         )
       ).rows[0];
       expect(r).toEqual({ user_name: 'Propietaria Real', staff_name: 'Ana Real' });
+      // N2: sin user_id no hay «anotado por» de texto libre.
+      const r2 = (
+        await c.query(
+          `INSERT INTO records (organization_id, type, data, user_id, user_name, staff_id, staff_name, equipment_id)
+           VALUES ($1, 'temperatura', $2, NULL, 'Inspector Sanidad', $3, 'x', $4) RETURNING user_name, staff_name`,
+          [o.org.id, JSON.stringify({ equipmentId: fridge.id, value: 3 }), staff.id, fridge.id],
+        )
+      ).rows[0];
+      expect(r2).toEqual({ user_name: null, staff_name: 'Ana Real' });
       // Un usuario que no es del local no puede figurar como autor.
       const other = await setupOwner(ctx, 'otro-m5@example.com');
       await expect(

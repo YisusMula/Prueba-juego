@@ -929,9 +929,9 @@ Campos nuevos, todos opcionales; `null` o `''` los vacía:
 | `postalCode` | 5 cifras de 01 a 52 → 400 `postalCode` |
 | `city`, `province` | ≤ 100 |
 | `sanitaryRegistry` (RGSEAA o autorización) | texto libre ≤ 60; **no** se rechaza si no sigue `NN.NNNNN/XX` (se devuelve `sanitaryRegistryFormatOk: false` para avisar) |
-| `referenceValues` | objeto parcial `{ cookingMinTemp, reheatMinTemp, coolingTargetTemp, coolingMaxMinutes }` (márgenes 50–100 °C, 60–100 °C, 0–15 °C y 30–360 min enteros); se combina con lo guardado; `null` en una clave vuelve al valor por defecto |
+| `referenceValues` | objeto parcial `{ cookingMinTemp, cookingEggMinTemp, reheatMinTemp, coolingTargetTemp, coolingMaxMinutes, coolingStartTemp }` (márgenes vigentes en §25: cocinado 65–100 °C, con huevo fresco 70–100 °C y nunca menor que el de cocinado, regeneración 70–100 °C, 0–15 °C, 30–360 min enteros y partida 50–75 °C); se combina con lo guardado; `null` en una clave vuelve al valor por defecto |
 
-`orgView` añade `establishment: { legalName, taxId, address, postalCode, city, province, sanitaryRegistry, sanitaryRegistryFormatOk }`, `referenceValues` (los vigentes: los del local o los orientativos `{ cookingMinTemp: 65, reheatMinTemp: 74, coolingTargetTemp: 10, coolingMaxMinutes: 120 }`) y `referenceValuesCustom` (solo los cambiados). Fuentes en `docs/VALORES-DE-REFERENCIA.md`. La auditoría `org.updated` lleva `metadata.changes` con el valor anterior y el nuevo de cada dato del establecimiento y de `reference_values`. `GET /export` incluye `establishment`, `referenceValues`, `customTemplates` y `verifications`.
+`orgView` añade `establishment: { legalName, taxId, address, postalCode, city, province, sanitaryRegistry, sanitaryRegistryFormatOk }`, `referenceValues` (los vigentes: los del local o los orientativos `{ cookingMinTemp: 70, cookingEggMinTemp: 75, reheatMinTemp: 74, coolingTargetTemp: 10, coolingMaxMinutes: 120, coolingStartTemp: 60 }`, ver §25) y `referenceValuesCustom` (solo los cambiados). Fuentes en `docs/VALORES-DE-REFERENCIA.md`. La auditoría `org.updated` lleva `metadata.changes` con el valor anterior y el nuevo de cada dato del establecimiento y de `reference_values`. `GET /export` incluye `establishment`, `referenceValues`, `customTemplates` y `verifications`.
 
 `GET/PATCH /membership`: nuevo `weeklyReviewReminder` (por defecto `true`); el PATCH acepta `dailyReminder` y/o `weeklyReviewReminder` y devuelve ambos. El lunes, si la semana anterior no está revisada, el email del recordatorio diario lo dice (o se envía solo ese aviso, «Revisión semanal pendiente», si no hay tareas pendientes).
 
@@ -1032,3 +1032,8 @@ La base de datos (trigger de `records`, 0012) además exige:
 - Cocinado: columna «Referencia orientativa del local» (`≥ 70 °C` o `≥ 75 °C (huevo fresco)`); enfriamiento: el inicio por debajo de la referencia lleva «por debajo de 60 °C (referencia orientativa); motivo: …».
 - CSV: columnas nuevas al final `huevo_fresco` y `motivo_inicio_enfriamiento` (63 en total).
 
+## 26. Segunda evaluación del bloque A de la fase 2
+
+- Las tareas semanales cuya semana termina en el mes siguiente se cumplen con un registro de cualquier día de esa semana también en el informe del mes en que tocaban (antes podían salir como «No consta»).
+- `PATCH /api/orgs/{id}` rechaza con 400 `VALIDATION_ERROR` (`path: referenceValues.cookingEggMinTemp`) una referencia de cocinado con huevo fresco menor que la de cocinado.
+- Base de datos (migración `0013`): un registro sin `user_id` insertado con el rol de la app guarda `user_name = NULL` (sin «anotado por» de texto libre).

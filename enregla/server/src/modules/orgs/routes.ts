@@ -139,6 +139,12 @@ export async function orgRoutes(app: FastifyInstance): Promise<void> {
         else merged[k] = v;
       }
       referenceValues = Object.keys(merged).length ? merged : null;
+      // Con huevo fresco la referencia nunca puede quedar por debajo de la del cocinado normal.
+      const eff = S.effectiveReferenceValues(referenceValues);
+      if (eff.cookingEggMinTemp < eff.cookingMinTemp) {
+        const message = `La temperatura de cocinado con huevo fresco (${eff.cookingEggMinTemp} °C) no puede ser menor que la de cocinado (${eff.cookingMinTemp} °C)`;
+        throw new AppError(400, 'VALIDATION_ERROR', message, [{ path: 'referenceValues.cookingEggMinTemp', message }]);
+      }
     }
     const est = {
       legal_name: body.legalName,
