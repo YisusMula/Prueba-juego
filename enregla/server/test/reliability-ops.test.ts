@@ -10,7 +10,7 @@ import { buildApp, HTTP_TIMEOUTS, loggerOptions } from '../src/app.js';
 import { loadConfig, resolveDatabaseUrl } from '../src/config.js';
 import { createDeps } from '../src/deps.js';
 import { MemoryMailer } from '../src/lib/mailer.js';
-import { closeTestApp, createStaff, createTestApp, FIXED_NOW, FIXED_TODAY, firstEquipment, json, resetDb, setupOwner, testConfig, type TestCtx } from './helpers.js';
+import { closeTestApp, createStaff, createTestApp, FIXED_NOW, FIXED_TODAY, firstEquipment, json, resetDb, setupOwner, testConfig, type TestCtx, TEST_KIOSK_PIN_KEY } from './helpers.js';
 import { TEST_DATABASE_URL } from './global-setup.js';
 
 let ctx: TestCtx;
@@ -134,6 +134,7 @@ describe('3. arranque y configuración', () => {
     expect(new URL(url).hostname).toBe('db');
     const cfg = loadConfig({
       NODE_ENV: 'production',
+      KIOSK_PIN_PRIVATE_KEY: TEST_KIOSK_PIN_KEY,
       DATABASE_URL: '',
       PGHOST: 'db',
       PGUSER: 'enregla',

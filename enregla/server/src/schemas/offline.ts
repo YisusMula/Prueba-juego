@@ -43,10 +43,10 @@ export const UNVERIFIED_SIGNATURE_LABELS: Record<UnverifiedSignatureReason, stri
   invalid_pin: 'PIN incorrecto',
   locked: 'persona con el PIN bloqueado',
   inactive: 'persona desactivada',
-  pin_required: 'sin PIN',
+  pin_required: 'sin PIN o PIN ilegible',
 };
 
-export const UNVERIFIED_SIGNATURE_TEXT = 'Firma no verificada al sincronizar';
+export const UNVERIFIED_SIGNATURE_TEXT = 'Firma no verificada al enviar';
 
 export interface OfflineInfo {
   status: OfflineStatus;
@@ -115,9 +115,54 @@ export function offlineBadge(o: Pick<OfflineInfo, 'status' | 'clockSkewSeconds'>
   return ['Anotado sin conexión', ...flags].join(' · ');
 }
 
-export function unverifiedSignatureNote(reason: UnverifiedSignatureReason): string {
-  return `${UNVERIFIED_SIGNATURE_TEXT} (${UNVERIFIED_SIGNATURE_LABELS[reason] ?? reason}): no consta quién lo hizo; un responsable debe corregir el registro indicando quién lo hizo`;
+export function unverifiedSignatureNote(reason: UnverifiedSignatureReason, claimedName?: string | null): string {
+  const claimed = claimedName ? `; persona indicada en la tablet, sin verificar: ${claimedName}` : '';
+  return `${UNVERIFIED_SIGNATURE_TEXT} (${UNVERIFIED_SIGNATURE_LABELS[reason] ?? reason})${claimed}: no consta quién lo hizo; un responsable debe corregir el registro indicando quién lo hizo`;
 }
+
+// ---------------------------------------------------------------------------
+// H5: PIN cifrado en la cola de la tablet (RSA-OAEP con SHA-256, WebCrypto en el navegador y en Node)
+// ---------------------------------------------------------------------------
+
+/** JSON con claves ordenadas y sin `undefined`: el mismo objeto da siempre el mismo texto. */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v === undefined ? null : v)).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const o = value as Record<string, unknown>;
+    return `{${Object.keys(o)
+      .filter((k) => o[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+const b64 = (b: ArrayBuffer) => {
+  let s = '';
+  for (const x of new Uint8Array(b)) s += String.fromCharCode(x);
+  return btoa(s);
+};
+const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+/** Lo que liga el PIN cifrado a UN registro: su clave de idempotencia y su contenido (persona, tipo y datos). */
+export async function offlinePinBinding(idempotencyKey: string, payload: { staffId: string; type: string; data: unknown }): Promise<string> {
+  const text = `${idempotencyKey.toLowerCase()}\n${canonicalJson({ staffId: payload.staffId, type: payload.type, data: payload.data })}`;
+  return hex(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+}
+
+/**
+ * Cifra el PIN tecleado sin conexión con la clave pública del servidor (la tablet no puede leerlo
+ * después) y lo liga a ESE registro: el servidor solo lo acepta con la misma clave de idempotencia y
+ * los mismos datos.
+ */
+export async function encryptOfflinePin(publicSpkiB64: string, pin: string, idempotencyKey: string, payload: { staffId: string; type: string; data: unknown }): Promise<string> {
+  const key = await globalThis.crypto.subtle.importKey('spki', unb64(publicSpkiB64), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+  const plain = JSON.stringify({ v: 1, pin, h: await offlinePinBinding(idempotencyKey, payload) });
+  return b64(await globalThis.crypto.subtle.encrypt({ name: 'RSA-OAEP' }, key, new TextEncoder().encode(plain)));
+}
+
 
 /** «Registro de temperaturas» / «Registro personalizado»: para la alerta de firma sin verificar. */
 export function unverifiedRecordLabel(type: string): string {
@@ -133,4 +178,27 @@ export function unverifiedRecordLabel(type: string): string {
     enfriamiento: 'enfriamiento',
   };
   return type === 'personalizado' ? 'Registro personalizado' : `Registro de ${labels[type] ?? 'tipo desconocido'}`;
+}
+
+/** Qué es un registro con la firma sin verificar, en una línea («Cámara 1: 3 °C»), para la alerta de Hoy. */
+export function unverifiedRecordSummary(type: string, d: Record<string, unknown>): string {
+  const n = (v: unknown) => (typeof v === 'number' ? String(v).replace('.', ',') : '—');
+  switch (type) {
+    case 'temperatura':
+      return `${String(d.equipmentName ?? 'Equipo')}: ${n(d.value)} °C`;
+    case 'limpieza':
+      return `Limpieza: ${String(d.planName ?? '')}`;
+    case 'recepcion':
+      return `Recepción: ${String(d.product ?? '')} (${String(d.supplierName ?? '')})`;
+    case 'aceite':
+      return `${String(d.fryerName ?? 'Freidora')}: aceite ${d.action === 'cambiado' ? 'cambiado' : 'revisado'}`;
+    case 'cocinado':
+      return `${String(d.product ?? 'Cocinado')}: ${n(d.coreTemp)} °C`;
+    case 'enfriamiento':
+      return d.phase === 'fin' ? `Fin del enfriamiento de ${String(d.product ?? '')}` : `Inicio del enfriamiento de ${String(d.product ?? '')}`;
+    case 'personalizado':
+      return String(d.templateName ?? 'Registro personalizado');
+    default:
+      return unverifiedRecordLabel(type);
+  }
 }

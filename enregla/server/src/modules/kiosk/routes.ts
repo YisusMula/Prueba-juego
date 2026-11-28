@@ -8,6 +8,7 @@ import { enforce } from '../../lib/rate-limit.js';
 import { getDummyHash, verifySecret } from '../../lib/password.js';
 import { audit } from '../../lib/audit.js';
 import { sha256 } from '../../lib/crypto.js';
+import { constants, privateDecrypt } from 'node:crypto';
 import { isWritable } from '../billing/status.js';
 import { computeToday } from '../tasks/service.js';
 import { createRecord, parseOfflineMeta } from '../records/service.js';
@@ -75,6 +76,8 @@ export async function kioskRoutes(app: FastifyInstance): Promise<void> {
       /** NUEVO (fase 2): registros personalizados activos y valores de referencia del local. */
       customTemplates: templates.map(customTemplateView),
       referenceValues: S.effectiveReferenceValues(ctx.org.reference_values),
+      /** NUEVO (2C, H5): clave pública (SPKI en base64) para cifrar el PIN que se guarda en la cola sin conexión. */
+      pinPublicKey: config.kioskPinKeys.publicSpkiB64,
     };
   });
 
@@ -182,6 +185,13 @@ export async function kioskRoutes(app: FastifyInstance): Promise<void> {
       .where('organization_id', '=', ctx.org.id)
       .executeTakeFirst();
     if (!staff) throw notFound('Miembro del personal');
+    // H5: el PIN de la cola va cifrado con nuestra clave pública y ligado a ESTE registro (clave de
+    // idempotencia y datos): la tablet no puede leerlo y no sirve para firmar otro registro.
+    let pin = body.pin ?? null;
+    if (body.pinEncrypted) {
+      if (!offline || !key) throw new AppError(400, 'VALIDATION_ERROR', 'El PIN cifrado solo se admite desde la cola sin conexión, con Idempotency-Key', [{ path: 'pinEncrypted', message: 'Solo desde la cola sin conexión' }]);
+      pin = await decryptOfflinePin(body.pinEncrypted, key, { staffId: body.staffId, type: body.type, data: body.data });
+    }
     /**
      * Sin conexión la tablet no puede comprobar el PIN: lo verifica el servidor al sincronizar, con los
      * mismos contadores y bloqueos. Si no se puede verificar (PIN incorrecto, persona bloqueada o
@@ -193,16 +203,16 @@ export async function kioskRoutes(app: FastifyInstance): Promise<void> {
       if (!offline) throw new AppError(400, 'VALIDATION_ERROR', 'Ese miembro del personal está desactivado', [{ path: 'staffId', message: 'Ese miembro del personal está desactivado' }]);
       unverified = 'inactive';
     } else if (staff.pin_hash) {
-      if (!body.pin) {
+      if (!pin) {
         if (!offline) throw new AppError(401, 'PIN_REQUIRED', 'Introduce tu PIN');
         unverified = 'pin_required';
       } else if (offline && staff.pin_locked_until && staff.pin_locked_until.getTime() > Date.now()) {
         unverified = 'locked';
       } else {
         try {
-          await verifyPinWithReservation(ctx, staff.id, staff.pin_hash, body.pin, req.ip);
+          await verifyPinWithReservation(ctx, staff.id, staff.pin_hash, pin, req.ip);
         } catch (err) {
-          // Al sincronizar, un PIN erróneo (también el que provoca el bloqueo o supera el tope de la
+          // Al enviar desde la cola, un PIN erróneo (también el que provoca el bloqueo o supera el tope de la
           // tablet) deja el registro sin firma; ha contado como fallo igual que siempre.
           if (!offline || !(err instanceof AppError) || !['INVALID_PIN', 'PIN_LOCKED', 'RATE_LIMITED'].includes(err.code)) throw err;
           unverified = 'invalid_pin';
@@ -210,9 +220,23 @@ export async function kioskRoutes(app: FastifyInstance): Promise<void> {
       }
     }
 
+    // H6: límite propio de registros que acaban SIN firma (contra quien llene el local de registros
+    // basura con PIN erróneos). Lo que lo supere se queda en la cola de la tablet con el motivo.
+    if (unverified) {
+      const u = await rateLimiter.hit(`unverified:device:${ctx.deviceId}`, config.rateLimits.unverifiedDevice);
+      if (!u.allowed) {
+        throw new AppError(
+          429,
+          'UNVERIFIED_LIMIT',
+          'Demasiados registros con la firma sin verificar desde esta tablet en la última hora. Se queda en la tablet: un encargado debe revisarlo.',
+          undefined,
+          { 'Retry-After': String(u.retryAfterSeconds) },
+        );
+      }
+    }
     await enforce(rateLimiter, `records:device:${ctx.deviceId}`, config.rateLimits.recordCreateDevice, 'Demasiados registros seguidos desde este dispositivo. Espera un minuto.');
-    // El PIN no forma parte de la huella: un reintento con el mismo registro es la misma petición.
-    const { pin: _pin, ...payload } = body;
+    // El PIN (en claro o cifrado) no forma parte de la huella: un reintento con el mismo registro es la misma petición.
+    const { pin: _pin, pinEncrypted: _pe, ...payload } = body;
     const { record, replayed } = await withIdempotency(db, { orgId: ctx.org.id, key, scope: 'kiosk', payload }, (tx) =>
       createRecord(
         tx,
@@ -221,7 +245,7 @@ export async function kioskRoutes(app: FastifyInstance): Promise<void> {
         body.type,
         body.data,
         undefined,
-        { now: app.deps.now(), offline, unverifiedSignature: unverified },
+        { now: app.deps.now(), offline, unverifiedSignature: unverified, claimedStaffId: unverified ? staff.id : null },
       ),
     );
     if (unverified && !replayed) {
@@ -235,6 +259,34 @@ export async function kioskRoutes(app: FastifyInstance): Promise<void> {
     if (replayed) reply.header('Idempotent-Replayed', 'true');
     return reply.status(replayed ? 200 : 201).send({ record: recordView(record) });
   });
+
+  /**
+   * H5: descifra el PIN de la cola (clave vigente o la anterior, por la rotación). Si no se puede
+   * descifrar (p. ej. clave rotada sin conservar la anterior), devuelve null: el registro llega sin firma
+   * («sin PIN o PIN ilegible»). Si se descifra pero no corresponde a este registro → 400.
+   */
+  async function decryptOfflinePin(enc: string, key: string, payload: { staffId: string; type: string; data: unknown }): Promise<string | null> {
+    let plain: string | null = null;
+    for (const k of config.kioskPinKeys.private) {
+      try {
+        plain = privateDecrypt({ key: k, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' }, Buffer.from(enc, 'base64')).toString('utf8');
+        break;
+      } catch {
+        // probar la siguiente clave
+      }
+    }
+    if (plain === null) return null;
+    let parsed: { pin?: unknown; h?: unknown };
+    try {
+      parsed = JSON.parse(plain) as { pin?: unknown; h?: unknown };
+    } catch {
+      return null;
+    }
+    if (typeof parsed.pin !== 'string' || parsed.h !== (await S.offlinePinBinding(key, payload))) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'El PIN cifrado no corresponde a este registro', [{ path: 'pinEncrypted', message: 'El PIN cifrado no corresponde a este registro' }]);
+    }
+    return parsed.pin;
+  }
 
   const notAllowed = (msg: string) => new AppError(403, 'CORRECTION_NOT_ALLOWED', msg);
 

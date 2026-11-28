@@ -10,7 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import pg from 'pg';
 import { sql } from 'kysely';
 import type { LightMyRequestResponse } from 'fastify';
-import { closeTestApp, createStaff, createTestApp, firstEquipment, json, resetDb, setupOwner, addMember, FIXED_NOW, FIXED_TODAY, testConfig, type TestCtx } from './helpers.js';
+import { closeTestApp, createStaff, createTestApp, firstEquipment, json, resetDb, setupOwner, addMember, FIXED_NOW, FIXED_TODAY, testConfig, type TestCtx, TEST_KIOSK_PIN_KEY } from './helpers.js';
 import { TEST_DATABASE_URL } from './global-setup.js';
 import { ConfigError, loadConfig } from '../src/config.js';
 import { applyAppRolePrivileges, refuseToStart } from '../src/db/privileges.js';
@@ -46,6 +46,7 @@ const rec = (data: Record<string, unknown>) => ({ type: 'recepcion', data: { sup
 describe('#1 secretos de la base de datos fuera del entorno de la app', () => {
   const prodEnv = {
     NODE_ENV: 'production',
+      KIOSK_PIN_PRIVATE_KEY: TEST_KIOSK_PIN_KEY,
     APP_URL: 'https://app.example.es',
     DATABASE_URL: 'postgres://enregla_app:una-clave-muy-larga-1234@db:5432/enregla',
     MAIL_TRANSPORT: 'smtp',

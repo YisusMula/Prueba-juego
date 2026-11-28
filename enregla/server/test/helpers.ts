@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { sql } from 'kysely';
 import { buildApp } from '../src/app.js';
@@ -212,3 +213,6 @@ export async function backdateConfig(ctx: TestCtx, orgId: string, ref: Date = FI
   await ctx.deps.db.updateTable('equipment_config_history').set({ valid_from: at }).where('organization_id', '=', orgId).where('valid_from', '>', ref).execute();
   await ctx.deps.db.updateTable('cleaning_plan_config_history').set({ valid_from: at }).where('organization_id', '=', orgId).where('valid_from', '>', ref).execute();
 }
+
+/** 2C (H5): clave privada RSA para las configuraciones de producción de las pruebas (KIOSK_PIN_PRIVATE_KEY). */
+export const TEST_KIOSK_PIN_KEY = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;

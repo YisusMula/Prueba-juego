@@ -154,5 +154,7 @@ export function recordView(r: RecordRow & { amended_by?: string | null }) {
     offline: offlineView(r),
     /** NUEVO (2C): la tablet lo anotó sin conexión y el PIN no se pudo verificar al sincronizar (sin firmante). */
     signatureUnverified: r.unverified_signature ?? null,
+    /** NUEVO (2C, I3): persona que eligió la tablet, SIN VERIFICAR (nunca es el firmante). */
+    claimedStaff: r.unverified_claimed_staff_id ? { id: r.unverified_claimed_staff_id, name: r.unverified_claimed_staff_name ?? '' } : null,
   };
 }

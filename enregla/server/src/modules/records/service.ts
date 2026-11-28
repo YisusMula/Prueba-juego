@@ -61,7 +61,12 @@ export function supplierKey(name: string): string {
 interface PrepareCtx {
   org: Organization;
   today: string;
+  /** Hora del hecho: la de recepción o, sin conexión, la observada. */
   now: Date;
+  /** Hora real de recepción en el servidor. */
+  receivedAt: Date;
+  /** Registro enviado desde la cola sin conexión. */
+  offline: boolean;
   previous?: RecordRow;
 }
 
@@ -345,7 +350,10 @@ async function prepare(db: DB, type: S.RecordType, raw: unknown, pc: PrepareCtx)
       const prev = previous?.data as { minutes?: number; endedAt?: string; targetTemp?: number; maxMinutes?: number } | undefined;
       const refs = S.effectiveReferenceValues(pc.org.reference_values);
       // En una corrección se conservan la hora de fin y los criterios aplicados al cerrar.
-      const endedAt = prev?.endedAt ? new Date(prev.endedAt) : pc.now;
+      // H3: un cierre sin conexión con hora observada anterior al inicio no cuenta 0 min: se mide hasta
+      // su recepción y queda marcado (la base de datos lo marca también como hora incoherente).
+      const observedBeforeStart = !previous && pc.offline && pc.now.getTime() < root.effective_at.getTime();
+      const endedAt = prev?.endedAt ? new Date(prev.endedAt) : observedBeforeStart ? pc.receivedAt : pc.now;
       const minutes = prev?.minutes ?? Math.max(0, Math.round((endedAt.getTime() - root.effective_at.getTime()) / 60_000));
       const targetTemp = prev?.targetTemp ?? refs.coolingTargetTemp;
       const maxMinutes = prev?.maxMinutes ?? refs.coolingMaxMinutes;
@@ -380,6 +388,7 @@ async function prepare(db: DB, type: S.RecordType, raw: unknown, pc: PrepareCtx)
           discarded,
           outOfRange,
           correctiveAction: d.correctiveAction,
+          ...(observedBeforeStart || (prev as { observedBeforeStart?: boolean } | undefined)?.observedBeforeStart ? { observedBeforeStart: true } : {}),
         },
         alert: outOfRange,
         equipmentId: null,
@@ -472,7 +481,7 @@ export async function createRecord(
   requestedType: S.RecordType | null,
   rawData: unknown,
   amendment?: { originalId: string; reason: string },
-  opts: { now?: Date; offline?: OfflineMeta | null; unverifiedSignature?: UnverifiedSignature | null } = {},
+  opts: { now?: Date; offline?: OfflineMeta | null; unverifiedSignature?: UnverifiedSignature | null; claimedStaffId?: string | null } = {},
 ): Promise<RecordRow> {
   let original: RecordRow | undefined;
   let type: S.RecordType;
@@ -492,7 +501,7 @@ export async function createRecord(
   // 2C: un registro sin conexión se prepara con la hora a la que se anotó (fin de un enfriamiento,
   // caducidad respecto a ese día). Fuera de plazo, con la de recepción (como lo guardará la base de datos).
   const factAt = offline ? ((await estimateObservedAt(db, now, offline)) ?? now) : now;
-  const prepared = await prepare(db, type, rawData, { org, today: localDate(factAt, org.timezone), now: factAt, previous: original });
+  const prepared = await prepare(db, type, rawData, { org, today: localDate(factAt, org.timezone), now: factAt, receivedAt: now, offline: offline != null, previous: original });
   // En una corrección, por defecto se conserva el firmante del original (aunque ya esté desactivado).
   const staffId = actor.staffId === undefined ? (original?.staff_id ?? null) : actor.staffId;
   let staffName: string | null = null;
@@ -525,6 +534,8 @@ export async function createRecord(
         client_recorded_at: offline?.recordedAt ?? null,
         client_sent_at: offline?.sentAt ?? null,
         unverified_signature: unverified,
+        // I3: a quién eligió la tablet (aparte, nunca como firmante).
+        unverified_claimed_staff_id: unverified ? (opts.claimedStaffId ?? null) : null,
         // Hora del servidor de aplicación (reloj inyectable en tests). effective_at la fija un trigger.
         ...(opts.now ? { created_at: opts.now } : {}),
       })

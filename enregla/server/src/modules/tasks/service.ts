@@ -1,7 +1,7 @@
 import { sql } from 'kysely';
 import type { DB } from '../../db/index.js';
 import type { CleaningPlan, Organization } from '../../db/types.js';
-import { effectiveReferenceValues, esNumber, REMEASURE_ACTION, REMEASURE_MINUTES, UNVERIFIED_SIGNATURE_LABELS, unverifiedRecordLabel, type RecordType } from '../../schemas/index.js';
+import { effectiveReferenceValues, esNumber, REMEASURE_ACTION, REMEASURE_MINUTES, UNVERIFIED_SIGNATURE_LABELS, offlineTime, unverifiedRecordSummary } from '../../schemas/index.js';
 import { latestVersion } from '../records/service.js';
 import { addDays, dayOfMonth, eachDay, isoWeekday, localDate, startOfIsoWeek, startOfMonth } from '../../lib/dates.js';
 
@@ -40,11 +40,12 @@ export function periodStart(plan: { frequency: Freq }, date: string): string {
 }
 
 /**
- * El registro es una corrección (enmienda) hecha en un día local POSTERIOR al del hecho: cuenta en
- * el día del original (effective_at), pero se registró más tarde (I-1).
+ * El registro llegó al servidor en un día local POSTERIOR al del hecho: una corrección (enmienda, I-1)
+ * o, desde 2C (H2), un registro anotado sin conexión y recibido otro día. Cuenta en el día del hecho
+ * (effective_at), pero se señala como «registrado después» en Hoy, el cumplimiento y el PDF.
  */
 const lateAmendment = (tz: string) =>
-  sql<boolean>`(r.amends_record_id IS NOT NULL AND (r.created_at AT TIME ZONE ${tz})::date > (r.effective_at AT TIME ZONE ${tz})::date)`;
+  sql<boolean>`((r.amends_record_id IS NOT NULL OR r.offline) AND (r.created_at AT TIME ZONE ${tz})::date > (r.effective_at AT TIME ZONE ${tz})::date)`;
 
 const startOf = (date: string, tz: string) => sql<Date>`(${date}::date)::timestamp AT TIME ZONE ${tz}`;
 const endOf = (date: string, tz: string) => sql<Date>`(${date}::date + 1)::timestamp AT TIME ZONE ${tz}`;
@@ -67,6 +68,9 @@ export interface AlertItem {
   recordId: string;
   message: string;
   createdAt: string;
+  /** `firma_no_verificada` (H6): cuántos hay y la lista (máx. 50), en UNA sola alerta. */
+  count?: number;
+  records?: { recordId: string; createdAt: string; message: string }[];
 }
 
 interface EquipmentState {
@@ -490,12 +494,12 @@ async function computeAlerts(db: DB, org: Organization, today: string): Promise<
     .orderBy('r.effective_at', 'desc')
     .limit(50)
     .execute();
-  // 2C: registros de la tablet anotados sin conexión cuyo PIN no se pudo verificar al sincronizar (sin
+  // 2C: registros de la tablet anotados sin conexión cuyo PIN no se pudo verificar al enviarlos (sin
   // firmante). Siguen en Hoy, sea del día que sea, hasta que un responsable los corrija indicando quién
-  // los hizo (la corrección los sustituye).
+  // los hizo (la corrección los sustituye). H6: UNA alerta con el recuento y la lista (máx. 50).
   const unverified = await db
     .selectFrom('records as r')
-    .select(['r.id', 'r.type', 'r.effective_at', 'r.unverified_signature'])
+    .select(['r.id', 'r.type', 'r.data', 'r.effective_at', 'r.unverified_signature', 'r.unverified_claimed_staff_name'])
     .where('r.organization_id', '=', org.id)
     .where('r.unverified_signature', 'is not', null)
     .where(NOT_SUPERSEDED)
@@ -503,12 +507,30 @@ async function computeAlerts(db: DB, org: Organization, today: string): Promise<
     .limit(50)
     .execute();
   const out: AlertItem[] = [];
-  for (const r of unverified) {
-    out.push({
-      kind: 'firma_no_verificada',
+  if (unverified.length > 0) {
+    const total = await db
+      .selectFrom('records as r')
+      .select(sql<number>`count(*)::int`.as('n'))
+      .where('r.organization_id', '=', org.id)
+      .where('r.unverified_signature', 'is not', null)
+      .where(NOT_SUPERSEDED)
+      .executeTakeFirstOrThrow();
+    const records = unverified.map((r) => ({
       recordId: r.id,
       createdAt: r.effective_at.toISOString(),
-      message: `${unverifiedRecordLabel(r.type as RecordType)} anotado sin conexión con la firma sin verificar (${UNVERIFIED_SIGNATURE_LABELS[r.unverified_signature!]}): corrígelo indicando quién lo hizo`,
+      // I3: qué registro es y a quién eligió la tablet (sin verificar).
+      message: `${unverifiedRecordSummary(r.type, r.data)} a las ${offlineTime(r.effective_at, tz)}${r.unverified_claimed_staff_name ? ` · decía ser ${r.unverified_claimed_staff_name}` : ''} (${UNVERIFIED_SIGNATURE_LABELS[r.unverified_signature!]})`,
+    }));
+    out.push({
+      kind: 'firma_no_verificada',
+      recordId: unverified[0]!.id,
+      createdAt: unverified[0]!.effective_at.toISOString(),
+      count: total.n,
+      records,
+      message:
+        total.n === 1
+          ? `1 registro anotado sin conexión con la firma sin verificar: ${records[0]!.message}. Corrígelo indicando quién lo hizo`
+          : `${total.n} registros anotados sin conexión con la firma sin verificar: corrígelos indicando quién los hizo`,
     });
   }
   for (const r of todays) {

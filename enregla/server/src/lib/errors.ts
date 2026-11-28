@@ -19,7 +19,9 @@ export type ErrorCode =
   | 'PAYLOAD_TOO_LARGE'
   | 'BILLING_NOT_CONFIGURED'
   | 'BILLING_ERROR'
-  | 'INTERNAL_ERROR';
+  | 'INTERNAL_ERROR'
+  | 'QUEUE_OWNER_MISMATCH'
+  | 'UNVERIFIED_LIMIT';
 
 export interface ErrorDetail {
   path: string;

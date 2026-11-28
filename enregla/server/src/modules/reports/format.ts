@@ -58,7 +58,7 @@ export function notes(r: ReportRecord, tz = 'UTC'): string {
   // 2C: anotado sin conexión (hora del dispositivo y de recepción) y firma no verificada al sincronizar.
   const off = offlineText(r, tz);
   if (off) parts.push(off);
-  if (r.unverified_signature) parts.push(unverifiedSignatureNote(r.unverified_signature));
+  if (r.unverified_signature) parts.push(unverifiedSignatureNote(r.unverified_signature, r.unverified_claimed_staff_name ?? null));
   // 1.12: una lectura fuera de rango cuenta como control hecho, pero «con alerta» (también en el PDF).
   if (r.type === 'temperatura' && r.alert && !r.amended_by) parts.push('Hecho con alerta: lectura fuera de rango');
   if (r.amends_record_id) {

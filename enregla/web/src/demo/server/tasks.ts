@@ -62,7 +62,8 @@ export function currentRecords(db: DemoState, orgId: string): DRecord[] {
 }
 
 /** Enmienda registrada en un día local posterior al del hecho. */
-const isLate = (r: DRecord, tz: string) => r.amendsRecordId != null && localDate(new Date(r.createdAt), tz) > localDate(new Date(r.effectiveAt), tz);
+// Como el servidor (H2): corrección o registro sin conexión recibido en un día posterior al del hecho.
+const isLate = (r: DRecord, tz: string) => (r.amendsRecordId != null || !!r.offline) && localDate(new Date(r.createdAt), tz) > localDate(new Date(r.effectiveAt), tz);
 
 export function computeToday(db: DemoState, org: DOrg, now = Date.now()): TodayTasks {
   const tz = org.timezone;

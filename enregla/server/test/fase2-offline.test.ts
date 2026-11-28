@@ -241,9 +241,12 @@ describe('2C tablet: firma sin conexión verificada al sincronizar', () => {
     const r = json(bad).record;
     expect(r.staff).toBeNull();
     expect(r.user).toBeNull();
-    expect(r.signature).toBe('Firma no verificada al sincronizar');
+    expect(r.signature).toBe('Firma no verificada al enviar');
     expect(r.signatureUnverified).toBe('invalid_pin');
-    expect(JSON.stringify(r)).not.toContain('Ana');
+    // I3: la persona elegida solo figura aparte, como «indicada sin verificar»; nunca como firmante.
+    const { claimedStaff, ...rest } = r;
+    expect(JSON.stringify(rest)).not.toContain('Ana');
+    expect(claimedStaff).toMatchObject({ name: 'Ana' });
     const st = await ctx.deps.db.selectFrom('staff').select('pin_failed_count').where('id', '=', ana.id).executeTakeFirstOrThrow();
     expect(st.pin_failed_count).toBe(1);
     const ev = await ctx.deps.db.selectFrom('audit_events').selectAll().where('event', '=', 'record.signature_unverified').execute();
@@ -251,7 +254,7 @@ describe('2C tablet: firma sin conexión verificada al sincronizar', () => {
     // Alerta en Hoy (web y tablet).
     const today = json(await o.client.get(`${o.base}/tasks/today`));
     const alert = today.alerts.find((a: { kind: string }) => a.kind === 'firma_no_verificada');
-    expect(alert).toMatchObject({ recordId: r.id, message: expect.stringMatching(/firma sin verificar \(PIN incorrecto\)/) });
+    expect(alert).toMatchObject({ recordId: r.id, message: expect.stringMatching(/firma sin verificar: .*decía ser Ana \(PIN incorrecto\)/) });
     // Con conexión, un PIN incorrecto sigue rechazándose (no se guarda nada).
     const online = await o.k('POST', '/api/kiosk/records', { staffId: ana.id, pin: '9999', type: 'temperatura', data: { equipmentId: fridge.id, value: 3 } });
     expect(online.statusCode).toBe(401);
@@ -322,8 +325,8 @@ describe('2C transparencia: PDF y CSV', () => {
     expect(notes(rr(late.id), 'Europe/Madrid')).toMatch(/^Anotado sin conexión hace más de 30 h \(fuera de plazo\); el dispositivo indicaba las 18:10 del 09\/11\/2026/);
     const skewNote = notes(rr(skew.id), 'Europe/Madrid');
     expect(skewNote).toMatch(/Anotado sin conexión a las 23:55 del 10\/11\/2026 · recibido a las 00:10 del 11\/11\/2026 · reloj del dispositivo desajustado \(45 min atrasado\)/);
-    expect(skewNote).toMatch(/Firma no verificada al sincronizar \(PIN incorrecto\)/);
-    expect(formatRow('temperatura', rr(skew.id), 'Europe/Madrid')[4]).toBe('Firma no verificada al sincronizar');
+    expect(skewNote).toMatch(/Firma no verificada al enviar \(PIN incorrecto\)/);
+    expect(formatRow('temperatura', rr(skew.id), 'Europe/Madrid')[4]).toBe('Firma no verificada al enviar');
     const csv = csvRow(rr(skew.id), 'Europe/Madrid');
     const col = (h: string) => csv[CSV_HEADERS.indexOf(h)];
     expect(col('anotado_sin_conexion')).toBe('sí');
@@ -331,7 +334,7 @@ describe('2C transparencia: PDF y CSV', () => {
     expect(col('reloj_desajustado')).toBe('sí');
     expect(col('desfase_reloj_s')).toBe('2700');
     expect(col('firma_no_verificada')).toBe('PIN incorrecto');
-    expect(col('firma')).toBe('Firma no verificada al sincronizar');
+    expect(col('firma')).toBe('Firma no verificada al enviar');
     expect(csvRow(rr(late.id), 'Europe/Madrid')[CSV_HEADERS.indexOf('estado_sin_conexion')]).toBe('fuera de plazo');
     // CSV por HTTP: las columnas nuevas al final.
     const res = await o.client.get(`${o.base}/reports/csv?from=2026-11-09&to=2026-11-11`);

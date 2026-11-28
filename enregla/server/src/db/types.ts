@@ -226,6 +226,10 @@ export interface RecordsTable {
   offline_status: ColumnType<OfflineStatus | null, never, never>;
   /** Firma de la tablet no verificada al sincronizar (sin firmante). */
   unverified_signature: UnverifiedSignature | null;
+  /** I3 (0015): persona que eligió la tablet para un registro con la firma sin verificar. NO es el firmante. */
+  unverified_claimed_staff_id: string | null;
+  /** Lo pone la base de datos (tabla staff). */
+  unverified_claimed_staff_name: ColumnType<string | null, never, never>;
 }
 
 export type OfflineStatus = 'ok' | 'late' | 'inconsistent';

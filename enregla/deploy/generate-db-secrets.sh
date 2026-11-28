@@ -47,3 +47,5 @@ BACKUP="$(gen)"
   echo "PGPASSWORD=$APP"
 } > app-db.env
 echo "Creados deploy/secrets/db.env, owner.env, backup.env y app-db.env (permisos 600). Guárdalos en tu gestor de contraseñas."
+# 2C: clave del PIN cifrado de la tablet sin conexión (solo la app).
+[ -e kiosk-pin.env ] || sh ../generate-kiosk-pin-key.sh

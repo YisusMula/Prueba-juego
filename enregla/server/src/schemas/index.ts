@@ -601,6 +601,8 @@ export const createRecordBody = z.discriminatedUnion('type', [
 export const kioskRecordBody = z.object({
   staffId: uuid,
   pin: z.string().max(12).optional().nullable(),
+  /** 2C (H5): PIN tecleado sin conexión, cifrado con la clave pública del servidor y ligado al registro. */
+  pinEncrypted: z.string().max(2048).optional().nullable(),
   type: recordType,
   data: z.unknown(),
 });
@@ -777,7 +779,7 @@ export const AUDIT_EVENT_LABELS: Record<string, string> = {
   'staff.pin_failed': 'PIN incorrecto en la cocina',
   'staff.pin_locked': 'PIN bloqueado por intentos fallidos',
   'staff.pin_unlocked': 'PIN desbloqueado por un responsable',
-  'record.signature_unverified': 'Registro sin conexión guardado sin firma (PIN no verificado al sincronizar)',
+  'record.signature_unverified': 'Registro sin conexión guardado sin firma (PIN no verificado al enviar)',
   'db.org_billing_changed': 'Cambio en la facturación del local (registrado por la base de datos)',
   'report.generated': 'Informe descargado',
   'public_menu.updated': 'Carta pública cambiada',

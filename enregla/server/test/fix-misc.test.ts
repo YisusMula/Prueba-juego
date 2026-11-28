@@ -2,7 +2,7 @@ import { runMaintenance } from '../src/modules/maintenance/run.js';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { sql } from 'kysely';
-import { ORIGIN, PASSWORD, closeTestApp, createStaff, createTestApp, createUser, json, login, resetDb, setupOwner, testConfig, type TestCtx } from './helpers.js';
+import { ORIGIN, PASSWORD, closeTestApp, createStaff, createTestApp, createUser, json, login, resetDb, setupOwner, testConfig, type TestCtx, TEST_KIOSK_PIN_KEY } from './helpers.js';
 import { loadConfig } from '../src/config.js';
 import { runRetention } from '../src/modules/reminders/scheduler.js';
 
@@ -82,7 +82,7 @@ describe('H3 bloqueo de PIN con ráfagas concurrentes', () => {
 });
 
 describe('H6 IP falsificable con X-Forwarded-For', () => {
-  const prod = { NODE_ENV: 'production', DATABASE_URL: 'postgres://app:Muy-Segura-Clave-2026@db:5432/enregla', APP_URL: 'https://app.example.com', SMTP_HOST: 'smtp.example.com', MAIL_FROM: 'no-reply@example.com' };
+  const prod = { NODE_ENV: 'production', KIOSK_PIN_PRIVATE_KEY: TEST_KIOSK_PIN_KEY, DATABASE_URL: 'postgres://app:Muy-Segura-Clave-2026@db:5432/enregla', APP_URL: 'https://app.example.com', SMTP_HOST: 'smtp.example.com', MAIL_FROM: 'no-reply@example.com' };
 
   it('en producción se rechaza TRUST_PROXY=true con un mensaje claro; se aceptan saltos o IP/CIDR', () => {
     expect(() => loadConfig({ ...prod, TRUST_PROXY: 'true' })).toThrow(/TRUST_PROXY=true no se permite en producción.*saltos|TRUST_PROXY=1/);

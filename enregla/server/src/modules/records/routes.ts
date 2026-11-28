@@ -1,15 +1,32 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { sql } from 'kysely';
 import * as S from '../../schemas/index.js';
 import { idParam, parse } from '../../http/validation.js';
 import { orgCtx, requireUser, requireWritable } from '../../http/guards.js';
-import { notFound } from '../../lib/errors.js';
+import { AppError, notFound } from '../../lib/errors.js';
 import { enforce } from '../../lib/rate-limit.js';
 import { toPage } from '../../lib/pagination.js';
 import type { DB } from '../../db/index.js';
 import { recordView } from '../views.js';
 import { createRecord, parseOfflineMeta } from './service.js';
 import { idempotencyKey, withIdempotency } from './idempotency.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * H1 (2C): la cola de la web envía `X-Queue-Owner: <id del usuario que anotó>`. Si la sesión es de otra
+ * persona (navegador compartido), 409 QUEUE_OWNER_MISMATCH y no se guarda nada: el registro espera en la
+ * cola a que vuelva a entrar su dueño. Sin cabecera (altas normales), nada cambia.
+ */
+export function queueOwnerMatches(req: FastifyRequest, userId: string): void {
+  const raw = req.headers['x-queue-owner'];
+  if (raw === undefined) return;
+  const v = (Array.isArray(raw) ? raw[0] : raw)?.trim() ?? '';
+  if (!UUID_RE.test(v)) throw new AppError(400, 'VALIDATION_ERROR', 'La cabecera X-Queue-Owner debe ser un UUID', [{ path: 'X-Queue-Owner', message: 'Debe ser un UUID' }]);
+  if (v.toLowerCase() !== userId.toLowerCase()) {
+    throw new AppError(409, 'QUEUE_OWNER_MISMATCH', 'Este registro lo anotó otra cuenta en este dispositivo: se enviará cuando vuelva a entrar esa persona.');
+  }
+}
 
 export function amendedBySelect() {
   return sql<string | null>`(SELECT a.id FROM records a WHERE a.amends_record_id = r.id)`.as('amended_by');
@@ -74,6 +91,8 @@ export async function recordRoutes(app: FastifyInstance): Promise<void> {
     // 2C: registro enviado desde la cola sin conexión (hora del dispositivo). No entra en la huella de
     // idempotencia: la hora de envío cambia en cada reintento.
     const offline = parseOfflineMeta(req.body);
+    // H1: un envío de la cola web lleva su dueño; con la sesión de otra persona no se guarda nada.
+    queueOwnerMatches(req, auth.user.id);
     const key = idempotencyKey(req);
     await limitCreate(auth.user.id, ctx.org.id);
     const { record, replayed } = await withIdempotency(db, { orgId: ctx.org.id, key, scope: 'records', payload: body }, (tx) =>

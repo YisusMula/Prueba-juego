@@ -1,3 +1,4 @@
+import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { isIP } from 'node:net';
 import { z } from 'zod';
 
@@ -69,6 +70,14 @@ const envSchema = z.object({
   PDF_WORKER: bool.default(true),
   /** Días en past_due tras los que el local pasa a solo lectura (salvaguarda, I-3). */
   PAST_DUE_READ_ONLY_DAYS: z.coerce.number().int().min(1).max(90).default(21),
+  /**
+   * 2C (H5): clave PRIVADA RSA (PEM PKCS#8, 2048 bits o más) con la que el servidor descifra el PIN que la
+   * tablet guarda cifrado en su cola sin conexión. Obligatoria en producción; en desarrollo y pruebas se
+   * genera al arrancar. `\n` literales se aceptan como saltos de línea.
+   */
+  KIOSK_PIN_PRIVATE_KEY: z.string().optional(),
+  /** Clave anterior (rotación): se sigue aceptando para descifrar lo que quedó en las colas. */
+  KIOSK_PIN_PRIVATE_KEY_PREVIOUS: z.string().optional(),
 });
 
 export interface RateLimitRule {
@@ -76,8 +85,38 @@ export interface RateLimitRule {
   windowSeconds: number;
 }
 
+export interface KioskPinKeys {
+  /** Clave privada vigente y, si la hay, la anterior (rotación). */
+  private: KeyObject[];
+  /** Clave pública vigente (SPKI DER en base64) que reciben las tablets con su contexto. */
+  publicSpkiB64: string;
+}
+
+let devPinKey: string | null = null;
+/** Desarrollo y pruebas: una clave por proceso (la de producción va en KIOSK_PIN_PRIVATE_KEY). */
+function devKioskPinKey(): string {
+  devPinKey ??= generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+  return devPinKey;
+}
+
+function parsePinKey(pem: string, name: string, problems: string[]): KeyObject | null {
+  try {
+    const k = createPrivateKey(pem.replace(/\\n/g, '\n'));
+    if (k.asymmetricKeyType !== 'rsa' || (k.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) {
+      problems.push(`${name} debe ser una clave privada RSA de 2048 bits o más`);
+      return null;
+    }
+    return k;
+  } catch {
+    problems.push(`${name} no es una clave privada PEM válida`);
+    return null;
+  }
+}
+
 export interface Config {
   env: 'development' | 'production' | 'test';
+  /** 2C (H5): claves para el PIN cifrado de la cola de la tablet. */
+  kioskPinKeys: KioskPinKeys;
   isProduction: boolean;
   host: string;
   port: number;
@@ -149,6 +188,8 @@ export interface Config {
     kioskManagerAuthAccountDevice: RateLimitRule;
     /** Correcciones desde la tablet (por dispositivo). */
     kioskCorrectionDevice: RateLimitRule;
+    /** 2C (H6): registros de la tablet que acaban SIN firma (PIN no verificado) por dispositivo. */
+    unverifiedDevice: RateLimitRule;
   };
   pinMaxFailures: number;
   pinLockMinutes: number;
@@ -292,12 +333,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     if (e.SMTP_USER && e.SMTP_PASS && e.SMTP_PASS.length < 8) problems.push('SMTP_PASS es demasiado corta');
   }
 
+  // H5: clave del PIN cifrado de la tablet (obligatoria en producción).
+  if (isProduction && !e.KIOSK_PIN_PRIVATE_KEY) {
+    problems.push('KIOSK_PIN_PRIVATE_KEY es obligatoria en producción (clave privada RSA para el PIN cifrado de la tablet sin conexión; ver docs/OPERACIONES.md apartado 14)');
+  }
+  const pinCurrent = parsePinKey(e.KIOSK_PIN_PRIVATE_KEY || devKioskPinKey(), 'KIOSK_PIN_PRIVATE_KEY', problems);
+  const pinPrevious = e.KIOSK_PIN_PRIVATE_KEY_PREVIOUS ? parsePinKey(e.KIOSK_PIN_PRIVATE_KEY_PREVIOUS, 'KIOSK_PIN_PRIVATE_KEY_PREVIOUS', problems) : null;
+
   if (problems.length > 0) throw new ConfigError(`Configuración no válida: ${problems.join('; ')}`);
+  const kioskPinKeys: KioskPinKeys = {
+    private: [pinCurrent!, ...(pinPrevious ? [pinPrevious] : [])],
+    publicSpkiB64: (createPublicKey(pinCurrent!).export({ type: 'spki', format: 'der' }) as Buffer).toString('base64'),
+  };
 
   const cookieSecure = e.COOKIE_SECURE ?? isProduction;
   const allowedOrigins = Array.from(new Set([appOrigin, ...e.DEV_ORIGINS.map((o) => new URL(o).origin)]));
 
   const config: Config = {
+    kioskPinKeys,
     env: e.NODE_ENV,
     isProduction,
     host: e.HOST,
@@ -354,6 +407,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
       kioskManagerAuthDevice: { limit: 30, windowSeconds: 15 * 60 },
       kioskManagerAuthAccountDevice: { limit: 10, windowSeconds: 15 * 60 },
       kioskCorrectionDevice: { limit: 20, windowSeconds: 10 * 60 },
+      unverifiedDevice: { limit: 20, windowSeconds: 3600 },
     },
     pinMaxFailures: 5,
     pinLockMinutes: 15,
