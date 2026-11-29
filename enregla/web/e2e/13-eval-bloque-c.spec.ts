@@ -10,13 +10,19 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Browser, Page } from '@playwright/test';
-import { test, expect, lastEmailLink } from './helpers';
+import { test, expect, lastEmailLink, ownerSql } from './helpers';
 
 test.describe.configure({ mode: 'serial' });
 const here = path.dirname(fileURLToPath(import.meta.url));
 const shot = (name: string) => path.join(here, '.runtime', `13-${name}.png`);
 const PASSWORD = 'Cocina-Limpia-2026!';
 const MOBILE = { width: 390, height: 844 };
+
+// Esta spec registra muchas cuentas desde 127.0.0.1: los límites por IP (registro: 10/h; enlaces; reset)
+// se ponen a cero antes de cada prueba, como hace la spec 11 con los de login.
+test.beforeEach(async () => {
+  await ownerSql("DELETE FROM rate_limits WHERE key LIKE 'register:%' OR key LIKE 'token:%' OR key LIKE 'reset:%' OR key LIKE 'verify:%' OR key LIKE 'login:%'");
+});
 
 async function registerIn(page: Page, email: string, password = PASSWORD, name = 'Marta Prueba') {
   await page.goto('/registro');
