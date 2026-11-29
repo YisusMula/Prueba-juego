@@ -54,6 +54,45 @@ export const REDACT_PATHS = [
   '*.token_hash',
 ];
 
+/**
+ * B1: parámetros de la query que llevan credenciales (el enlace de baja `?token=`, y cualquier otro
+ * `*token*`, clave, firma o secreto): en los logs su valor se sustituye por `[REDACTED]`.
+ */
+const SENSITIVE_QUERY_PARAM = /token|secret|signature|^sig$|^key$|apikey|api_key|password|^pin$|^code$/i;
+
+export function redactUrl(url: string | undefined): string | undefined {
+  if (typeof url !== 'string') return url;
+  const q = url.indexOf('?');
+  if (q < 0) return url;
+  const hashAt = url.indexOf('#', q);
+  const query = url.slice(q + 1, hashAt < 0 ? undefined : hashAt);
+  const parts = query.split('&').map((part) => {
+    const eq = part.indexOf('=');
+    let name = eq < 0 ? part : part.slice(0, eq);
+    try {
+      name = decodeURIComponent(name.replace(/\+/g, ' '));
+    } catch {
+      // nombre mal codificado: se redacta por si acaso
+      return `${eq < 0 ? part : part.slice(0, eq)}=[REDACTED]`;
+    }
+    return eq >= 0 && SENSITIVE_QUERY_PARAM.test(name) ? `${part.slice(0, eq)}=[REDACTED]` : part;
+  });
+  return `${url.slice(0, q)}?${parts.join('&')}`;
+}
+
+/** Serializador de la petición en los logs: el de Fastify, con la URL redactada (B1). */
+export const LOG_SERIALIZERS = {
+  req(req: { method?: string; url?: string; host?: string; hostname?: string; ip?: string; socket?: { remotePort?: number } }) {
+    return {
+      method: req.method,
+      url: redactUrl(req.url),
+      host: req.host ?? req.hostname,
+      remoteAddress: req.ip,
+      remotePort: req.socket?.remotePort,
+    };
+  },
+};
+
 function containsNul(value: unknown, depth = 0): boolean {
   if (typeof value === 'string') return value.includes('\u0000');
   if (depth > 32 || value === null || typeof value !== 'object') return false;
@@ -128,6 +167,7 @@ export function loggerOptions(config: Pick<Config, 'env' | 'logLevel'>, resolve:
   return {
     level: config.logLevel,
     redact: { paths: REDACT_PATHS, censor: '[REDACTED]' },
+    serializers: LOG_SERIALIZERS,
     ...(pretty ? { transport: { target: 'pino-pretty', options: { singleLine: true } } } : {}),
   };
 }

@@ -49,3 +49,5 @@ BACKUP="$(gen)"
 echo "Creados deploy/secrets/db.env, owner.env, backup.env y app-db.env (permisos 600). Guárdalos en tu gestor de contraseñas."
 # 2C: clave del PIN cifrado de la tablet sin conexión (solo la app).
 [ -e kiosk-pin.env ] || sh ../generate-kiosk-pin-key.sh
+# B2: clave de los enlaces de baja de los emails (solo la app).
+[ -e email-link.env ] || sh ../generate-email-link-secret.sh

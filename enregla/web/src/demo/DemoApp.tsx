@@ -5,10 +5,13 @@ import { createQueryClient, routes } from '@/routes';
 import { DemoBar } from './DemoBar';
 import { startPath } from './actions';
 import { resetDb } from './server/store';
-import { offlineDb } from '@/lib/offlineDb';
+import { offlineDb, offlineDbName } from '@/lib/offlineDb';
 import { forgetQueueInstances } from '@/lib/offlineQueue';
 import { setSimulatedOffline } from './offline';
 import { demoStorage } from './storage';
+
+/** A3: nombre de la base sin conexión de la demo (la real es `enregla-offline`). */
+export const DEMO_OFFLINE_DB = 'enregla-demo-offline';
 
 /**
  * La app real con un router EN MEMORIA: dentro del visor no se puede depender de la URL
@@ -86,8 +89,11 @@ export function DemoApp() {
           env.router.dispose();
           resetDb();
           demoStorage.clear();
-          // 2C: la cola y las copias sin conexión del dispositivo también vuelven a cero.
+          // 2C: la cola y las copias sin conexión de la DEMO también vuelven a cero. A3: `offlineDb()` es aquí
+          // la base propia de la demo (`enregla-demo-offline`, por `storageNamespace`); la de la app real
+          // (`enregla-offline`) no se toca. Por si acaso, nunca se vacía un almacén que no sea el de la demo.
           void offlineDb().then(async (kv) => {
+            if (offlineDbName() !== DEMO_OFFLINE_DB) return;
             await kv.clear('queue');
             await kv.clear('cache');
           });

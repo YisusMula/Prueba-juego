@@ -62,3 +62,19 @@ export async function deleteUserSessions(deps: AppDeps, userId: string, exceptSe
   if (exceptSessionId) q = q.where('id', '!=', exceptSessionId);
   await q.execute();
 }
+
+/**
+ * A1/A2: cookie de registro. `POST /register` la fija (valor aleatorio de 256 bits; en la base de datos
+ * solo su hash, ligado al enlace de verificación) y `POST /verify-email` solo inicia sesión si la petición
+ * la trae y coincide. `__Host-` (con el mismo criterio que la de sesión), HttpOnly, Secure y
+ * SameSite=Strict, de un solo uso (se borra al iniciar sesión con ella) y con la vida del enlace (24 h).
+ */
+export const verifyCookieName = (deps: AppDeps): string => (deps.config.cookieSecure ? '__Host-enregla_verify' : 'enregla_verify');
+
+export function setVerifyCookie(reply: FastifyReply, deps: AppDeps, value: string, maxAgeMs: number): void {
+  reply.setCookie(verifyCookieName(deps), value, { path: '/', httpOnly: true, secure: deps.config.cookieSecure, sameSite: 'strict', maxAge: Math.floor(maxAgeMs / 1000) });
+}
+
+export function clearVerifyCookie(reply: FastifyReply, deps: AppDeps): void {
+  reply.clearCookie(verifyCookieName(deps), { path: '/', httpOnly: true, secure: deps.config.cookieSecure, sameSite: 'strict' });
+}

@@ -489,6 +489,8 @@ const PG_TOOLS = (() => {
     return false;
   }
 })();
+const migs0017 = (r: { rows: { id: string }[] }) => r.rows.some((m) => m.id.startsWith('0017'));
+
 describe.skipIf(!ADMIN_URL || !APP_URL || !PG_TOOLS)('R1 / R10 restauración (backup.sh → pg_restore --no-privileges → roles → migrate)', () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const deploy = path.resolve(here, '../../deploy');
@@ -561,6 +563,10 @@ describe.skipIf(!ADMIN_URL || !APP_URL || !PG_TOOLS)('R1 / R10 restauración (ba
       const offSrc = (await src.query('SELECT id, created_at, effective_at, observed_at, offline_status, clock_skew_seconds, unverified_signature, unverified_claimed_staff_name FROM records WHERE offline ORDER BY seq')).rows;
       expect(offSrc[0].offline_status).toBe('ok');
       expect(offSrc[1].unverified_claimed_staff_name).toBe('Marta R');
+      // 0017: una baja hecha con el enlace (se copia y se restaura; no tiene datos secretos).
+      await src.query("INSERT INTO email_link_unsubscribes (user_id, category) SELECT id, 'alerts' FROM users");
+      const unsubSrc = (await src.query('SELECT user_id::text, category FROM email_link_unsubscribes')).rows;
+      expect(unsubSrc).toHaveLength(1);
       await src.query("INSERT INTO email_outbox (to_address, subject, body_text) VALUES ('x@example.com', 'Enlace', 'https://app/#token=secreto')").catch(() => undefined);
       await src.end();
       // Copia con el script real y el rol de copias (solo lectura).
@@ -633,6 +639,15 @@ describe.skipIf(!ADMIN_URL || !APP_URL || !PG_TOOLS)('R1 / R10 restauración (ba
           expect(await priv(appRole, t, 'INSERT'), t).toBe(true);
           expect(await priv(appRole, t, 'UPDATE'), t).toBe(false);
         }
+        // 0017 (evaluación del bloque C): las bajas hechas con el enlace (B3) son una tabla normal de la app
+        // (añadir, renovar y borrar al deshacer); la cookie de registro (A1/A2) solo deja su hash en
+        // email_tokens, que la app escribe y el rol de copias no lee (BACKUP_HIDDEN_TABLES).
+        expect(tables).toContain('email_link_unsubscribes');
+        for (const p of ['SELECT', 'INSERT', 'UPDATE', 'DELETE']) expect(await priv(appRole, 'email_link_unsubscribes', p), `email_link_unsubscribes ${p}`).toBe(true);
+        expect((await chk.query("SELECT has_column_privilege($1, 'public.email_tokens', 'browser_binding_hash', 'INSERT') AS ok", [appRole])).rows[0].ok).toBe(true);
+        expect(BACKUP_HIDDEN_TABLES).toContain('email_tokens');
+        expect((await chk.query("SELECT user_id::text, category FROM email_link_unsubscribes")).rows).toEqual(unsubSrc);
+        expect(migs0017(await chk.query<{ id: string }>('SELECT version AS id FROM schema_migrations'))).toBe(true);
         expect(await priv(appRole, 'records', 'UPDATE')).toBe(false);
         expect(await priv(appRole, 'audit_events', 'UPDATE')).toBe(false);
         // Fase 2: verificaciones solo leer y añadir; historial de plantillas solo leer; plantillas,

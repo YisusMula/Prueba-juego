@@ -21,7 +21,8 @@ export type ErrorCode =
   | 'BILLING_ERROR'
   | 'INTERNAL_ERROR'
   | 'QUEUE_OWNER_MISMATCH'
-  | 'UNVERIFIED_LIMIT';
+  | 'UNVERIFIED_LIMIT'
+  | 'RESUBSCRIBE_REQUIRES_LOGIN';
 
 export interface ErrorDetail {
   path: string;

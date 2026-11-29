@@ -360,15 +360,17 @@ function TokenActionPage({
 type VerifyResult = { message: string; signedIn?: boolean; replacedSession?: boolean; user?: { name: string } };
 
 /**
- * 2D.1: el enlace de verificación confirma el email e INICIA SESIÓN (el servidor pone la cookie, con la
- * misma rotación que el login). Si el navegador tenía la sesión de otra cuenta, el servidor la cierra y lo
- * dice: aquí se avisa antes de continuar, en lugar de saltar al panel sin explicación.
+ * 2D.1 + A1/A2: el enlace de verificación confirma el email. Inicia sesión SOLO si se abre en el mismo
+ * navegador en que se hizo el registro (el servidor lo sabe por una cookie de registro HttpOnly): entonces
+ * se entra directamente (y, si este navegador tenía la sesión de otra cuenta, el servidor la cierra y aquí se
+ * avisa). En otro navegador o dispositivo el email queda confirmado pero hay que entrar con la contraseña,
+ * con un enlace visible a restablecerla (por si el registro no lo hizo esta persona).
  */
 export function VerifyEmailPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const token = useHashTokenOnce();
-  const [state, setState] = useState<{ status: 'loading' | 'ok' | 'error'; message?: string; replaced?: boolean }>({
+  const [state, setState] = useState<{ status: 'loading' | 'ok' | 'error'; message?: string; replaced?: boolean; signedIn?: boolean }>({
     status: token ? 'loading' : 'error',
     message: token ? undefined : 'Este enlace está incompleto. Ábrelo de nuevo desde el email, sin cortarlo.',
   });
@@ -376,13 +378,14 @@ export function VerifyEmailPage() {
     if (!token) return;
     postOnce<VerifyResult>('/api/auth/verify-email', token).then(
       async (r) => {
-        if (!r.signedIn) return setState({ status: 'ok' });
+        // Sin sesión nueva: la que hubiera en este navegador sigue igual (no se anuncia nada a otras pestañas).
+        if (!r.signedIn) return setState({ status: 'ok', signedIn: false });
         storage.setSessionHint(true);
         // H1: las demás pestañas vuelven a preguntar quién tiene la sesión (puede ser otra cuenta).
         announceSession('login');
         qc.clear();
         await qc.invalidateQueries({ queryKey: keys.account });
-        if (r.replacedSession) setState({ status: 'ok', replaced: true });
+        if (r.replacedSession) setState({ status: 'ok', replaced: true, signedIn: true });
         else navigate('/app', { replace: true });
       },
       (err: unknown) => setState({ status: 'error', message: errorMessage(err) }),
@@ -395,14 +398,28 @@ export function VerifyEmailPage() {
         <div className="flex items-center gap-3 text-lg" role="status">
           <Spinner /> Confirmando tu email…
         </div>
-      ) : state.status === 'ok' ? (
+      ) : state.status === 'ok' && state.replaced ? (
         <div className="space-y-5">
           <Callout tone="ok" title="¡Email confirmado!" live="polite">
-            {state.replaced ? 'Hemos cerrado la sesión que había abierta en este navegador (era de otra cuenta) y has entrado con la cuenta que acabas de confirmar.' : 'Ya puedes entrar con tu email y tu contraseña.'}
+            Hemos cerrado la sesión que había abierta en este navegador (era de otra cuenta) y has entrado con la cuenta que acabas de confirmar.
           </Callout>
-          <LinkButton to={state.replaced ? '/app' : '/entrar?next=%2Fapp'} size="lg" block>
-            {state.replaced ? 'Continuar' : 'Entrar y configurar mi local'}
+          <LinkButton to="/app" size="lg" block>
+            Continuar
           </LinkButton>
+        </div>
+      ) : state.status === 'ok' ? (
+        <div className="space-y-5" data-testid="verify-signed-out">
+          <Callout tone="ok" title="Email confirmado" live="polite">
+            Entra con la contraseña que elegiste al registrarte.
+          </Callout>
+          <LinkButton to="/entrar?next=%2Fapp" size="lg" block>
+            Entrar
+          </LinkButton>
+          <p className="text-base">
+            <Link to="/recuperar-contrasena" className={linkClass}>
+              ¿No te registraste tú, o no recuerdas la contraseña? Restablécela
+            </Link>
+          </p>
         </div>
       ) : (
         <div className="space-y-5">
@@ -425,7 +442,7 @@ export function VerifyEmailPage() {
  */
 export function UnsubscribePage() {
   const token = useHashTokenOnce();
-  const [state, setState] = useState<{ status: 'loading' | 'off' | 'on' | 'error'; label?: string; message?: string }>({
+  const [state, setState] = useState<{ status: 'loading' | 'off' | 'on' | 'login' | 'error'; label?: string; message?: string }>({
     status: token ? 'loading' : 'error',
     message: token ? undefined : 'Este enlace de baja está incompleto. Ábrelo de nuevo desde el email, sin cortarlo.',
   });
@@ -444,7 +461,9 @@ export function UnsubscribePage() {
       const r = await api.post<{ label: string }>(`/api/email/${path}`, { token });
       setState({ status: path === 'resubscribe' ? 'on' : 'off', label: r.label });
     } catch (err) {
-      setState({ status: 'error', message: errorMessage(err) });
+      // B3: el enlace solo deshace la baja durante unos minutos; después, hay que entrar en la cuenta.
+      if (isApiError(err) && err.code === 'RESUBSCRIBE_REQUIRES_LOGIN') setState((s) => ({ status: 'login', label: s.label, message: errorMessage(err) }));
+      else setState({ status: 'error', message: errorMessage(err) });
     } finally {
       setBusy(false);
     }
@@ -464,10 +483,19 @@ export function UnsubscribePage() {
             Me he equivocado: volver a recibirlos
           </Button>
           <p className="text-sm text-ink-muted">
-            Puedes elegir qué emails recibir en cualquier momento desde Ajustes → Cuenta.
+            Este botón sirve durante 15 minutos. Después, y en cualquier momento, puedes elegir qué emails recibir desde Ajustes → Cuenta.
           </p>
           <LinkButton to="/app" variant="ghost" block>
             Ir a la aplicación
+          </LinkButton>
+        </div>
+      ) : state.status === 'login' ? (
+        <div className="space-y-5">
+          <Callout tone="info" title="Entra para volver a recibirlos" live="polite">
+            {state.message}
+          </Callout>
+          <LinkButton to="/entrar?next=%2Fapp" block>
+            Entrar
           </LinkButton>
         </div>
       ) : state.status === 'on' ? (

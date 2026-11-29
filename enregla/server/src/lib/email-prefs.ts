@@ -37,9 +37,18 @@ export function unsubscribeToken(key: Buffer, userId: string, category: MailCate
   return `${userId}.${category}.${sign(key, userId, category)}`;
 }
 
-export function verifyUnsubscribeToken(key: Buffer, token: unknown): { userId: string; category: MailCategory } | null {
+/**
+ * Comprueba el token con la clave vigente o, durante una rotación (EMAIL_LINK_SECRET_PREVIOUS), con la
+ * anterior. Se comparan todas las claves (sin cortar en la primera) en tiempo constante.
+ */
+export function verifyUnsubscribeToken(keys: Buffer | readonly Buffer[], token: unknown): { userId: string; category: MailCategory } | null {
   if (typeof token !== 'string' || token.length > 200) return null;
   const [userId, category, sig, ...rest] = token.split('.');
   if (rest.length > 0 || !userId || !category || !sig || !UUID.test(userId) || !isMailCategory(category)) return null;
-  return safeEqual(sig, sign(key, userId, category)) ? { userId, category } : null;
+  let ok = false;
+  for (const key of Buffer.isBuffer(keys) ? [keys] : keys) ok = safeEqual(sig, sign(key, userId, category)) || ok;
+  return ok ? { userId, category } : null;
 }
+
+/** B3: plazo durante el que el enlace de una baja permite deshacerla sin iniciar sesión. */
+export const RESUBSCRIBE_WINDOW_MINUTES = 15;

@@ -133,6 +133,9 @@ services:
       # 2C: clave privada del PIN cifrado de la tablet sin conexión (sh deploy/generate-kiosk-pin-key.sh).
       - path: deploy/secrets/kiosk-pin.env
         required: true
+      # B2: clave de los enlaces de baja de los emails (sh deploy/generate-email-link-secret.sh).
+      - path: deploy/secrets/email-link.env
+        required: true
     environment:
       # Siempre production (aunque server/.env diga development): la imagen no trae pino-pretty.
       NODE_ENV: production

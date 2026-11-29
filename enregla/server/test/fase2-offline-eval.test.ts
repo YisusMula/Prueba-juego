@@ -211,8 +211,8 @@ describe('N3 reenvío de un registro sin firma ya creado con el límite agotado'
 describe('H5 configuración de la clave del PIN', () => {
   it('obligatoria y válida en producción; en desarrollo se genera', async () => {
     const { loadConfig } = await import('../src/config.js');
-    const { TEST_KIOSK_PIN_KEY } = await import('./helpers.js');
-    const prod = { NODE_ENV: 'production', DATABASE_URL: 'postgres://app:Muy-Segura-Clave-2026@db:5432/enregla', APP_URL: 'https://app.example.com', SMTP_HOST: 'smtp.example.com', MAIL_FROM: 'no-reply@example.com' };
+    const { TEST_KIOSK_PIN_KEY, TEST_EMAIL_LINK_SECRET } = await import('./helpers.js');
+    const prod = { NODE_ENV: 'production', EMAIL_LINK_SECRET: TEST_EMAIL_LINK_SECRET, DATABASE_URL: 'postgres://app:Muy-Segura-Clave-2026@db:5432/enregla', APP_URL: 'https://app.example.com', SMTP_HOST: 'smtp.example.com', MAIL_FROM: 'no-reply@example.com' };
     expect(() => loadConfig(prod)).toThrow(/KIOSK_PIN_PRIVATE_KEY es obligatoria/);
     expect(() => loadConfig({ ...prod, KIOSK_PIN_PRIVATE_KEY: 'no es una clave' })).toThrow(/no es una clave privada PEM/);
     const ok = loadConfig({ ...prod, KIOSK_PIN_PRIVATE_KEY: TEST_KIOSK_PIN_KEY.replace(/\n/g, '\\n') });

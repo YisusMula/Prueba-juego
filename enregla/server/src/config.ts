@@ -79,11 +79,14 @@ const envSchema = z.object({
   /** Clave anterior (rotación): se sigue aceptando para descifrar lo que quedó en las colas. */
   KIOSK_PIN_PRIVATE_KEY_PREVIOUS: z.string().optional(),
   /**
-   * Bloque C: clave con la que se firman los enlaces de baja de los emails no esenciales (mínimo 32
-   * caracteres). Opcional: si falta, se deriva de KIOSK_PIN_PRIVATE_KEY (en desarrollo y pruebas, una
-   * por proceso). Cambiarla invalida los enlaces de baja ya enviados.
+   * Bloque C (B2): clave con la que se firman los enlaces de baja de los emails no esenciales (mínimo 32
+   * caracteres). Obligatoria en producción; en desarrollo y pruebas se genera al arrancar (una por
+   * proceso). Es independiente de la del PIN. Cambiarla invalida los enlaces de baja ya enviados, salvo
+   * que se conserve la anterior en EMAIL_LINK_SECRET_PREVIOUS durante un plazo (OPERACIONES §7).
    */
   EMAIL_LINK_SECRET: z.string().min(32).optional(),
+  /** Clave anterior (rotación): se siguen aceptando los enlaces de baja firmados con ella. */
+  EMAIL_LINK_SECRET_PREVIOUS: z.string().min(32).optional(),
   /** Carpeta con la demo compilada (web/dist-demo); se sirve bajo /demo/ si existe. */
   DEMO_DIST_DIR: z.string().optional(),
 });
@@ -94,6 +97,13 @@ export interface RateLimitRule {
 }
 
 /** N5: aviso al arrancar si sigue configurada la clave anterior del PIN (hay que retirarla tras la rotación). */
+/** B2: aviso al arrancar si sigue configurada la clave anterior de los enlaces de baja. */
+export function emailLinkPreviousWarning(config: Pick<Config, 'emailLinkKeys'>): string | null {
+  return config.emailLinkKeys.length > 1
+    ? 'EMAIL_LINK_SECRET_PREVIOUS está configurada: se siguen aceptando los enlaces de baja firmados con la clave anterior. Retírala cuando acabe el plazo de la rotación (docs/OPERACIONES.md, apartado 7).'
+    : null;
+}
+
 export function kioskPinPreviousWarning(keys: KioskPinKeys): string | null {
   return keys.private.length > 1
     ? 'KIOSK_PIN_PRIVATE_KEY_PREVIOUS está configurada: se sigue aceptando el PIN cifrado con la clave anterior. Retírala cuando las tablets ya usen la clave nueva (docs/OPERACIONES.md, apartado 14).'
@@ -130,8 +140,10 @@ function parsePinKey(pem: string, name: string, problems: string[]): KeyObject |
 }
 
 export interface Config {
-  /** Clave HMAC de los enlaces de baja de emails (bloque C). */
+  /** Clave HMAC con la que se FIRMAN los enlaces de baja de emails (bloque C). */
   emailLinkKey: Buffer;
+  /** Claves con las que se COMPRUEBAN: la vigente y, durante una rotación, la anterior. */
+  emailLinkKeys: Buffer[];
   demoDistDir?: string;
   env: 'development' | 'production' | 'test';
   /** 2C (H5): claves para el PIN cifrado de la cola de la tablet. */
@@ -356,6 +368,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
   if (isProduction && !e.KIOSK_PIN_PRIVATE_KEY) {
     problems.push('KIOSK_PIN_PRIVATE_KEY es obligatoria en producción (clave privada RSA para el PIN cifrado de la tablet sin conexión; ver docs/OPERACIONES.md apartado 14)');
   }
+  // B2: clave de los enlaces de baja, propia (no se deriva de la del PIN).
+  if (isProduction && !e.EMAIL_LINK_SECRET) {
+    problems.push(
+      'EMAIL_LINK_SECRET es obligatoria en producción (clave de al menos 32 caracteres que firma los enlaces de baja de los emails; créala con sh deploy/generate-email-link-secret.sh, ver docs/OPERACIONES.md apartado 7)',
+    );
+  }
+  if (e.EMAIL_LINK_SECRET_PREVIOUS && e.EMAIL_LINK_SECRET_PREVIOUS === e.EMAIL_LINK_SECRET) problems.push('EMAIL_LINK_SECRET_PREVIOUS no puede ser igual a EMAIL_LINK_SECRET');
   const pinCurrent = parsePinKey(e.KIOSK_PIN_PRIVATE_KEY || devKioskPinKey(), 'KIOSK_PIN_PRIVATE_KEY', problems);
   const pinPrevious = e.KIOSK_PIN_PRIVATE_KEY_PREVIOUS ? parsePinKey(e.KIOSK_PIN_PRIVATE_KEY_PREVIOUS, 'KIOSK_PIN_PRIVATE_KEY_PREVIOUS', problems) : null;
 
@@ -365,17 +384,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     publicSpkiB64: (createPublicKey(pinCurrent!).export({ type: 'spki', format: 'der' }) as Buffer).toString('base64'),
   };
 
-  const emailLinkKey = e.EMAIL_LINK_SECRET
-    ? createHash('sha256').update(`enregla-email-link-v1:${e.EMAIL_LINK_SECRET}`).digest()
-    : e.KIOSK_PIN_PRIVATE_KEY
-      ? createHash('sha256').update(`enregla-email-link-v1:${e.KIOSK_PIN_PRIVATE_KEY}`).digest()
-      : (devEmailKey ??= randomBytes(32));
+  const linkKey = (secret: string) => createHash('sha256').update(`enregla-email-link-v1:${secret}`).digest();
+  const emailLinkKey = e.EMAIL_LINK_SECRET ? linkKey(e.EMAIL_LINK_SECRET) : (devEmailKey ??= randomBytes(32));
+  const emailLinkKeys = [emailLinkKey, ...(e.EMAIL_LINK_SECRET_PREVIOUS ? [linkKey(e.EMAIL_LINK_SECRET_PREVIOUS)] : [])];
 
   const cookieSecure = e.COOKIE_SECURE ?? isProduction;
   const allowedOrigins = Array.from(new Set([appOrigin, ...e.DEV_ORIGINS.map((o) => new URL(o).origin)]));
 
   const config: Config = {
     emailLinkKey,
+    emailLinkKeys,
     demoDistDir: e.DEMO_DIST_DIR,
     kioskPinKeys,
     env: e.NODE_ENV,

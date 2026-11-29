@@ -9,8 +9,11 @@
  * cola SOLO hasta que el registro se envía (lo verifica el servidor al sincronizar) y luego se borra.
  */
 
+import { deviceName } from '@/lib/platform';
+
 type StoreName = 'queue' | 'cache';
-const DB_NAME = 'enregla-offline';
+/** A3: `enregla-offline` en la app real; la demo (mismo origen) usa la suya, `enregla-demo-offline`. */
+export const offlineDbName = () => deviceName('enregla-offline');
 const DB_VERSION = 1;
 
 export interface KV {
@@ -73,9 +76,9 @@ class IdbKV implements KV {
   }
 }
 
-function openIdb(): Promise<IDBDatabase> {
+function openIdb(name: string): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    const req = indexedDB.open(name, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains('queue')) db.createObjectStore('queue');
@@ -87,24 +90,30 @@ function openIdb(): Promise<IDBDatabase> {
   });
 }
 
-let instance: Promise<KV> | null = null;
+const instances = new Map<string, Promise<KV>>();
+let testInstance: Promise<KV> | null = null;
 
-/** Almacén del dispositivo (IndexedDB si se puede abrir; si no, memoria). */
+/** Almacén del dispositivo (IndexedDB si se puede abrir; si no, memoria), del espacio del entorno. */
 export function offlineDb(): Promise<KV> {
+  if (testInstance) return testInstance;
+  const name = offlineDbName();
+  let instance = instances.get(name);
   if (!instance) {
     instance = (async () => {
       try {
         if (typeof indexedDB === 'undefined') return new MemoryKV();
-        return new IdbKV(await openIdb());
+        return new IdbKV(await openIdb(name));
       } catch {
         return new MemoryKV();
       }
     })();
+    instances.set(name, instance);
   }
   return instance;
 }
 
 /** Solo pruebas: sustituye el almacén. */
 export function setOfflineDbForTests(kv: KV | null): void {
-  instance = kv ? Promise.resolve(kv) : null;
+  testInstance = kv ? Promise.resolve(kv) : null;
+  if (!kv) instances.clear();
 }

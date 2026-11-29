@@ -43,6 +43,8 @@ export interface EmailTokensTable {
   expires_at: Timestamp;
   used_at: TimestampNullable;
   created_at: Timestamp;
+  /** 0017 (A1/A2): hash de la cookie del navegador en que se hizo el registro (solo verify_email). */
+  browser_binding_hash: ColumnType<string | null, string | null | undefined, string | null>;
 }
 
 export interface OrganizationsTable {
@@ -343,6 +345,13 @@ export interface LifecycleEmailsTable {
   created_at: Generated<Date>;
 }
 
+/** 0017 (B3): última baja hecha con el enlace del email (permite «deshacer» durante 15 minutos). */
+export interface EmailLinkUnsubscribesTable {
+  user_id: string;
+  category: 'trial' | 'alerts' | 'summary' | 'reminders';
+  unsubscribed_at: Generated<Date>;
+}
+
 export interface AlertMarksTable {
   organization_id: string;
   kind: 'out_of_range' | 'incident_open' | 'unverified';
@@ -447,6 +456,7 @@ export interface Database {
   responsible_verifications: ResponsibleVerificationsTable;
   lifecycle_emails: LifecycleEmailsTable;
   alert_marks: AlertMarksTable;
+  email_link_unsubscribes: EmailLinkUnsubscribesTable;
 }
 
 export type User = Selectable<UsersTable>;

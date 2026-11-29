@@ -126,6 +126,10 @@ services:
         required: true
       - path: deploy/secrets/app-db.env
         required: true
+      # B2: clave de los enlaces de baja (obligatoria en producción): sh deploy/generate-email-link-secret.sh
+      # (también la crea generate-db-secrets.sh). Opcional aquí si EMAIL_LINK_SECRET ya está en server/.env.
+      - path: deploy/secrets/email-link.env
+        required: false
     environment:
       # Siempre production (aunque server/.env diga development): la imagen no trae pino-pretty.
       NODE_ENV: production

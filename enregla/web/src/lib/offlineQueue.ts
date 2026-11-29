@@ -16,6 +16,7 @@ import { ApiError } from '@/api/client';
 import type { AppRecord, RecordType } from '@/api/types';
 import { newIdempotencyKey } from '@/lib/idempotency';
 import { offlineDb, type KV } from '@/lib/offlineDb';
+import { deviceName, lazyChannel } from '@/lib/platform';
 
 export type QueueStatus = 'queued' | 'sending' | 'sent' | 'error' | 'discarded';
 
@@ -100,7 +101,8 @@ export class QueueFullError extends Error {
 export const SENT_RETENTION_MS = 24 * 3_600_000;
 const BACKOFF_MAX_MS = 5 * 60_000;
 
-const channel: BroadcastChannel | null = typeof BroadcastChannel === 'function' ? new BroadcastChannel('enregla-offline-queue') : null;
+/** A3: canal y bloqueos con el nombre del espacio del entorno (la demo no ve la cola real). */
+const channel = lazyChannel('enregla-offline-queue');
 let seqCounter = 0;
 const nextSeq = () => Date.now() * 1000 + (seqCounter++ % 1000);
 
@@ -121,7 +123,7 @@ export class OfflineQueue {
     private readonly kv: Promise<KV> = offlineDb(),
   ) {
     this.ready = this.reload();
-    channel?.addEventListener('message', (ev: MessageEvent<{ owner?: string }>) => {
+    channel()?.addEventListener('message', (ev: MessageEvent<{ owner?: string }>) => {
       if (ev.data?.owner === this.owner) void this.reload();
     });
   }
@@ -159,7 +161,7 @@ export class OfflineQueue {
   private emit(broadcast = true) {
     this.snapshot = [...this.items.values()].sort((a, b) => a.seq - b.seq);
     for (const l of this.listeners) l();
-    if (broadcast) channel?.postMessage({ owner: this.owner });
+    if (broadcast) channel()?.postMessage({ owner: this.owner });
   }
 
   private async save(item: QueueItem) {
@@ -254,7 +256,7 @@ export class OfflineQueue {
       return this.flushLocked(send);
     };
     const locks = typeof navigator !== 'undefined' ? (navigator as Navigator & { locks?: LockManager }).locks : undefined;
-    this.flushing = (locks?.request ? locks.request(`enregla-queue:${this.owner}`, run) : run()).finally(() => {
+    this.flushing = (locks?.request ? locks.request(`${deviceName('enregla-queue')}:${this.owner}`, run) : run()).finally(() => {
       this.flushing = null;
     }) as Promise<FlushResult>;
     return this.flushing;
@@ -368,7 +370,7 @@ export async function wipeKioskPins(): Promise<void> {
     await kv.put('queue', i.id, rest);
   }
   for (const q of queues.values()) if (q.owner.startsWith('kiosk:')) await q.reload();
-  channel?.postMessage({ owner: '*' });
+  channel()?.postMessage({ owner: '*' });
 }
 
 /**

@@ -10,10 +10,39 @@ export const TOKEN_TTL_MS: Record<EmailTokenPurpose, number> = {
   email_change: 24 * 3600 * 1000,
 };
 
-/** Crea un token de un solo uso (256 bits, guardado hasheado) e invalida los anteriores del mismo propósito. */
-export async function createEmailToken(deps: AppDeps, userId: string, purpose: EmailTokenPurpose, newEmail: string | null = null): Promise<string> {
+/**
+ * Crea un token de un solo uso (256 bits, guardado hasheado) e invalida los anteriores del mismo propósito.
+ * `browserBindingHash` (solo `verify_email`, A1/A2): hash de la cookie del navegador en que se hizo el
+ * registro. Si no se indica, un nuevo enlace de verificación (reenvío, registro repetido, login sin
+ * verificar) CONSERVA la del enlace pendiente anterior: sigue iniciando sesión solo en aquel navegador.
+ */
+export async function createEmailToken(
+  deps: AppDeps,
+  userId: string,
+  purpose: EmailTokenPurpose,
+  newEmail: string | null = null,
+  opts: { browserBindingHash?: string } = {},
+): Promise<string> {
   const token = randomToken();
   await deps.db.transaction().execute(async (trx) => {
+    let binding: string | null = null;
+    if (purpose === 'verify_email') {
+      binding =
+        opts.browserBindingHash ??
+        (
+          await trx
+            .selectFrom('email_tokens')
+            .select('browser_binding_hash')
+            .where('user_id', '=', userId)
+            .where('purpose', '=', purpose)
+            .where('used_at', 'is', null)
+            .where('browser_binding_hash', 'is not', null)
+            .orderBy('created_at', 'desc')
+            .limit(1)
+            .executeTakeFirst()
+        )?.browser_binding_hash ??
+        null;
+    }
     await trx
       .updateTable('email_tokens')
       .set({ used_at: sql<Date>`now()` })
@@ -28,6 +57,7 @@ export async function createEmailToken(deps: AppDeps, userId: string, purpose: E
         purpose,
         token_hash: sha256(token),
         new_email: newEmail,
+        browser_binding_hash: binding,
         expires_at: new Date(Date.now() + TOKEN_TTL_MS[purpose]),
       })
       .execute();
@@ -39,6 +69,7 @@ export interface TokenRow {
   id: string;
   user_id: string;
   new_email: string | null;
+  browser_binding_hash: string | null;
 }
 
 /** Busca un token válido sin consumirlo. */
@@ -46,7 +77,7 @@ export async function peekEmailToken(deps: AppDeps, token: string, purpose: Emai
   if (!isWellFormedToken(token)) return null;
   const row = await deps.db
     .selectFrom('email_tokens')
-    .select(['id', 'user_id', 'new_email'])
+    .select(['id', 'user_id', 'new_email', 'browser_binding_hash'])
     .where('token_hash', '=', sha256(token))
     .where('purpose', '=', purpose)
     .where('used_at', 'is', null)
@@ -65,7 +96,7 @@ export async function consumeEmailToken(deps: AppDeps, token: string, purpose: E
     .where('purpose', '=', purpose)
     .where('used_at', 'is', null)
     .where('expires_at', '>', sql<Date>`now()`)
-    .returning(['id', 'user_id', 'new_email'])
+    .returning(['id', 'user_id', 'new_email', 'browser_binding_hash'])
     .executeTakeFirst();
   return row ?? null;
 }

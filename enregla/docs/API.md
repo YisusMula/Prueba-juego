@@ -1152,6 +1152,8 @@ Si la hora observada del cierre es anterior al inicio, la base de datos lo marca
 ## 29. Fase 2, bloque C: activación, seguimiento por email y demo (migración `0016`)
 
 ### 29.1 Sesión al verificar el email (2D.1)
+> **Cambiado en §30.1 (migración `0017`):** la sesión solo se crea si el enlace se abre en el navegador en que se hizo el registro; en otro caso `signedIn: false`. Lo que sigue describe el caso «mismo navegador».
+
 `POST /api/auth/verify-email` consume el token (un solo uso, 24 h) y **crea la sesión** con la misma rotación y la misma cookie que `/login`:
 
 ```ts
@@ -1161,7 +1163,7 @@ Si la hora observada del cierre es anterior al inicio, la base de datos lo marca
 - Si la petición traía una sesión **de otra cuenta**, se cierra (nunca se mezclan) y `replacedSession` es `true`; la web lo avisa antes de continuar. Si traía una sesión de la misma cuenta, se rota (cookie nueva).
 - Auditoría: `auth.email_verified` con `metadata: { signedIn: true, replacedSessionOf?: userId }`. Una cuenta que ya estaba verificada no puede usar el enlace otra vez (token consumido).
 - La **bienvenida** (§29.4) se encola una sola vez por persona al verificar.
-- Seguridad residual: quien registre el email de otra persona fija la contraseña de esa cuenta; si la víctima abre el enlace entra en una cuenta cuya contraseña conoce el atacante. Ya era así con «Entrar» tras verificar (el aviso «si no lo creaste tú, no lo confirmes» sigue en el email); ahora la sesión se crea al abrir el enlace.
+- ~~Seguridad residual: quien registre el email de otra persona…~~ Corregido en §30.1: el enlace ya no inicia sesión fuera del navegador del registro.
 
 ### 29.2 Primeros pasos: `GET|PATCH /api/orgs/{orgId}/first-steps`
 ```ts
@@ -1193,9 +1195,56 @@ Origen de los datos: «sin acción correctora» usa el mismo criterio que el PDF
 ### 29.5 Baja y preferencias (2E.4)
 - Preferencias por persona (columnas `users.mail_trial|alerts|summary|reminders`, por defecto activas): `GET /api/account/email-preferences` → `{ preferences: { trial, alerts, summary, reminders } }`; `PATCH` con cualquier subconjunto (`strict`: otras claves → 400). Cada cambio queda en la auditoría (`account.email_preferences`, `via: 'settings'|'link'`). Los emails de cuenta y seguridad (verificación, restablecimiento y cambio de contraseña o email, invitaciones, avisos de eliminación de local o cuenta) **no tienen categoría ni interruptor**.
 - Cada email no esencial lleva el enlace `{APP_URL}/baja#token=…` y las cabeceras **`List-Unsubscribe: <{APP_URL}/api/email/unsubscribe?token=…>`** y **`List-Unsubscribe-Post: List-Unsubscribe=One-Click`** (RFC 8058).
-- Token: `<userId>.<categoría>.<HMAC-SHA256 base64url>` firmado con `EMAIL_LINK_SECRET` (o derivado de `KIOSK_PIN_PRIVATE_KEY`). Solo sirve para dar de baja o reactivar **esa categoría de esa persona**; no caduca. Cambiar la clave invalida los enlaces ya enviados.
+- Token: `<userId>.<categoría>.<HMAC-SHA256 base64url>` firmado con `EMAIL_LINK_SECRET` (obligatoria en producción desde §30.4; ya no se deriva de `KIOSK_PIN_PRIVATE_KEY`). Solo sirve para dar de baja o reactivar **esa categoría de esa persona**; no caduca. Cambiar la clave invalida los enlaces ya enviados.
 - `POST /api/email/unsubscribe` y `POST /api/email/resubscribe`: token en la query (`?token=`, como lo envía el cliente de correo, con cuerpo `application/x-www-form-urlencoded` ignorado) o en JSON `{ token }` (la página `/baja`). **Sin sesión y exentas de CSRF** (la credencial es el token). `200 { category, label, enabled }`; token inválido → 400 `INVALID_TOKEN`; 429 por IP (`tokenIp`). Repetir no cambia nada ni audita otra vez.
 - `GET /api/email/unsubscribe?token=…`: `303` a `{APP_URL}/baja#token=…` (para quien abre el enlace de la cabecera en un navegador). La baja la hace la página `/baja` al cargar (JavaScript) y ofrece «volver a recibirlos»: los escáneres de enlaces del correo no ejecutan JavaScript, así que un simple `GET` nunca da de baja.
 
 ### 29.6 La demo en la propia web (2F)
 Si existe `web/dist-demo/index.html` (o `DEMO_DIST_DIR`), el servidor sirve la demo compilada (`npm run build:demo`) bajo **`/demo/`** con la misma CSP estricta que el resto: `GET /demo` → 301 a `/demo/`; `GET /demo/` devuelve el `index.html` del Artifact envuelto en un documento completo (`<!doctype html>`, `viewport`, `<meta name="robots" content="noindex, nofollow">`); `GET /demo/assets/*` (caché inmutable), `/demo/informe-ejemplo.pdf` e imágenes. Solo tipos conocidos (js, css, fuentes, png, svg, pdf, json); cualquier otra ruta o salida de la carpeta → 404. Todo lleva `X-Robots-Tag: noindex, nofollow` y `robots.txt` añade `Disallow: /demo/`. Sin demo compilada, `/demo/` es 404 (no cae en la SPA). La demo no usa `/api`: es todo navegador. El service worker de la web no intercepta `/demo/`.
+
+## 30. Evaluación del bloque C (migración `0017`)
+
+### 30.1 La verificación del email solo inicia sesión en el navegador del registro (A1, A2)
+Antes, abrir el enlace de verificación iniciaba sesión en cualquier navegador: quien registrara el email de otra persona (con una contraseña suya) se quedaba con la cuenta en cuanto la víctima abría el enlace y configuraba su local (apropiación previa), y un enlace ajeno abierto en un navegador con sesión la cambiaba por la de otra cuenta (CSRF de inicio de sesión).
+
+**Cookie de registro.** `POST /api/auth/register` responde (siempre, con el mismo `202` y el mismo cuerpo) con:
+
+```
+Set-Cookie: __Host-enregla_verify=<43 caracteres aleatorios>; Max-Age=86400; Path=/; HttpOnly; Secure; SameSite=Strict
+```
+
+(`enregla_verify` sin `Secure` ni prefijo cuando `COOKIE_SECURE=false`, en desarrollo sobre http, con el mismo criterio que la cookie de sesión). En la base de datos solo se guarda su SHA-256, ligado al enlace de verificación (`email_tokens.browser_binding_hash`). La cookie se fija aunque el email ya tenga cuenta (la respuesta no revela si existía), pero **solo se liga** cuando ese registro crea la cuenta: en un registro repetido sobre una cuenta pendiente (la contraseña la eligió el primero) no se liga nada, y el enlace nuevo que se envía conserva la vinculación del primer registro (lo mismo con `resend-verification` y con el reenvío al intentar entrar sin verificar).
+
+**`POST /api/auth/verify-email`** (sin cambios en la petición). Siempre consume el token y confirma el email. Después:
+
+| Caso | Sesión | Respuesta `200` |
+|---|---|---|
+| La petición trae la cookie de registro y su hash es el ligado a este enlace (**mismo navegador**) | Se crea como hasta ahora (rotación; la de otra cuenta se cierra) y se **borra** la cookie de registro (un solo uso) | `{ message: 'Email confirmado.', user: User, signedIn: true, replacedSession: boolean }` |
+| Sin cookie, con otra cookie o con un enlace no ligado (**otro navegador u otro dispositivo**, enlace reenviado por otra persona, registro repetido) | **No** se crea **ni se cierra** ninguna sesión: la que hubiera en el navegador sigue igual | `{ message: 'Email confirmado. Entra con la contraseña que elegiste al registrarte.', signedIn: false, replacedSession: false }` (sin `user` y sin `Set-Cookie`) |
+
+- La respuesta con `signedIn: false` es idéntica en todos esos casos (no dice si había cookie ni si el enlace estaba ligado), y la comparación del hash es en tiempo constante.
+- Token inválido, caducado o usado → `400 INVALID_TOKEN` (sin cambios). CSRF y límites, como antes.
+- La web, con `signedIn: false`, muestra «Email confirmado. Entra con la contraseña que elegiste al registrarte.», el botón **Entrar** (`/entrar?next=/app`) y el enlace visible **«¿No te registraste tú, o no recuerdas la contraseña? Restablécela»** (`/recuperar-contrasena`). Restablecer la contraseña ya anula las demás sesiones y enlaces de esa cuenta, así que si la cuenta la registró otra persona, se queda fuera.
+- **Auditoría.** `auth.email_verified` lleva `metadata: { signedIn: boolean, browser: 'same' | 'other', replacedSessionOf?: userId }`. Cuando se cierra la sesión de otra cuenta (solo puede pasar en el mismo navegador del registro), además se registra **`auth.session_replaced`** en la cuenta cuya sesión se cerró, con `metadata: { reason: 'email_verified_other_account', byUser: userId }` (etiqueta: «Sesión cerrada al confirmar otra cuenta en el mismo navegador»).
+
+### 30.2 Baja de emails: deshacer solo durante 15 minutos (B3)
+`POST /api/email/resubscribe` con el token del enlace solo funciona **durante 15 minutos después de una baja hecha con ese mismo enlace** (persona y categoría; la registra `email_link_unsubscribes`), y una vez por baja. Fuera de ese plazo, sin baja previa con el enlace o tras una baja hecha en Ajustes:
+
+```ts
+403 { error: { code: 'RESUBSCRIBE_REQUIRES_LOGIN', message: 'Este enlace ya no sirve para volver a activar <categoría>. Entra en tu cuenta y actívalos en Ajustes → Cuenta.' } }
+```
+
+y no cambia nada. Con sesión, `PATCH /api/account/email-preferences` reactiva cualquier categoría como siempre. `POST /api/email/unsubscribe` no cambia (sigue funcionando siempre, sin caducidad); cada baja con el enlace renueva el plazo de 15 minutos. La página `/baja` lo explica («Este botón sirve durante 15 minutos…») y, con este error, ofrece **Entrar**.
+
+### 30.3 Tokens fuera de los logs (B1)
+El registro de peticiones del servidor («incoming request») escribe la URL con el valor de `token` y de cualquier otro parámetro de la query con credenciales (`*token*`, `key`, `signature`, `sig`, `secret`, `apikey`, `password`, `pin`, `code`; sin distinguir mayúsculas, también codificados) sustituido por `[REDACTED]`, p. ej. `/api/email/unsubscribe?token=[REDACTED]`. El proxy no debe registrar la query (OPERACIONES §15).
+
+### 30.4 Clave de los enlaces de baja (B2)
+`EMAIL_LINK_SECRET` (≥ 32 caracteres) es **obligatoria en producción** (la app no arranca sin ella) y ya no se deriva de `KIOSK_PIN_PRIVATE_KEY`; en desarrollo y pruebas se genera al arrancar. Nueva **`EMAIL_LINK_SECRET_PREVIOUS`** (opcional, ≥ 32, distinta de la vigente): durante una rotación, los enlaces firmados con la anterior siguen valiendo para dar de baja; los nuevos se firman con la vigente. Ver OPERACIONES §7.
+
+### 30.5 Demo en el mismo origen (A3, solo cliente)
+La demo de `/demo/` usa su propio almacenamiento del navegador (IndexedDB `enregla-demo-offline`, canales `enregla-demo-session` y `enregla-demo-offline-queue`, bloqueos `enregla-demo-queue:*`, `localStorage` con prefijo `enregla.demo.`). «Reiniciar demo» y su entrada o salida simuladas no tocan la cola sin conexión, las copias ni la sesión de la app real, y la app real no oye los avisos de la demo. Sin cambios en la API.
+
+### 30.6 Base de datos (`0017_eval_bloque_c.sql`, aditiva)
+- `email_tokens.browser_binding_hash text NULL` (SHA-256 hex de la cookie de registro; `CHECK` de formato). `email_tokens` sigue fuera de las copias.
+- `email_link_unsubscribes (user_id → users ON DELETE CASCADE, category, unsubscribed_at, PK (user_id, category))`: tabla normal de la app (leer, añadir, renovar y borrar), sí entra en las copias (no contiene secretos).

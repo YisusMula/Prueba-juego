@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { Client, ORIGIN, PASSWORD, closeTestApp, createTestApp, createUser, json, login, resetDb, setupOwner, type TestCtx, TEST_KIOSK_PIN_KEY } from './helpers.js';
+import { Client, ORIGIN, PASSWORD, closeTestApp, createTestApp, createUser, json, login, resetDb, setupOwner, type TestCtx, TEST_KIOSK_PIN_KEY, TEST_EMAIL_LINK_SECRET } from './helpers.js';
 import { REDACT_PATHS } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 
@@ -240,7 +240,7 @@ describe('límites y errores', () => {
 });
 
 describe('configuración', () => {
-  const base = { NODE_ENV: 'production', KIOSK_PIN_PRIVATE_KEY: TEST_KIOSK_PIN_KEY, DATABASE_URL: 'postgres://app:Muy-Segura-Clave-2026@db:5432/enregla', APP_URL: 'https://app.example.com', SMTP_HOST: 'smtp.example.com', MAIL_FROM: 'no-reply@example.com' };
+  const base = { NODE_ENV: 'production', KIOSK_PIN_PRIVATE_KEY: TEST_KIOSK_PIN_KEY, EMAIL_LINK_SECRET: TEST_EMAIL_LINK_SECRET, DATABASE_URL: 'postgres://app:Muy-Segura-Clave-2026@db:5432/enregla', APP_URL: 'https://app.example.com', SMTP_HOST: 'smtp.example.com', MAIL_FROM: 'no-reply@example.com' };
 
   it('acepta una configuración de producción completa', () => {
     const cfg = loadConfig(base);

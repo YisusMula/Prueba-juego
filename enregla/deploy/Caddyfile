@@ -19,6 +19,17 @@
 }
 
 {$DOMAIN} {
+	# B1: sin directiva `log`, Caddy NO registra los accesos (solo sus propios errores). Si la activas, no
+	# guardes la query completa: los enlaces de baja de los emails llevan `?token=` (no caduca). Por ejemplo:
+	#   log {
+	#   	format filter {
+	#   		request>uri query {
+	#   			replace token REDACTED
+	#   		}
+	#   		request>headers>Cookie delete
+	#   		request>headers>Authorization delete
+	#   	}
+	#   }
 	encode zstd gzip
 	# Caddy sustituye (no añade) X-Forwarded-For con la IP real del cliente.
 	reverse_proxy app:3000 {

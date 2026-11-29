@@ -22,6 +22,8 @@ deploy/secrets/*
 **/app-db.env*
 **/kiosk-pin.env*
 !**/kiosk-pin.env*.example
+**/email-link.env*
+!**/email-link.env*.example
 **/*.env.bak
 **/*.env.orig
 **/*.env~

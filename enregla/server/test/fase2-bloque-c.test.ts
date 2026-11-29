@@ -10,6 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { sql } from 'kysely';
 import { addMember, backdateConfig, closeTestApp, createStaff, createTestApp, createUser, json, PASSWORD, resetDb, setupOwner, Client, tokenFromMail, type TestCtx } from './helpers.js';
 import { createEmailToken } from '../src/modules/auth/tokens.js';
+import { randomToken, sha256 } from '../src/lib/crypto.js';
 import { runAlertEmails, runFollowupEmails } from '../src/modules/notifications/followup.js';
 import { runReminderTick, runTrialNotices } from '../src/modules/reminders/scheduler.js';
 import { unsubscribeToken, verifyUnsubscribeToken } from '../src/lib/email-prefs.js';
@@ -53,7 +54,7 @@ describe('2D.1 sesión al verificar el email', () => {
     const res = await client.post('/api/auth/verify-email', { token });
     expect(res.statusCode).toBe(200);
     expect(json(res)).toMatchObject({ signedIn: true, replacedSession: false, user: { email: 'nuevo@example.com', emailVerified: true } });
-    expect(res.headers['set-cookie']).toMatch(/__Host-enregla_session=.*HttpOnly/i);
+    expect(String(res.headers['set-cookie'])).toMatch(/__Host-enregla_session=.*HttpOnly/i);
     expect((await client.get('/api/account')).statusCode).toBe(200);
     // Un solo uso: el mismo enlace no vale otra vez, ni desde otro navegador.
     expect((await new Client(ctx.app).post('/api/auth/verify-email', { token })).statusCode).toBe(400);
@@ -84,7 +85,11 @@ describe('2D.1 sesión al verificar el email', () => {
     const stale = new Client(ctx.app);
     stale.cookies = oldCookie;
     expect((await stale.get('/api/account')).statusCode).toBe(401);
-    expect((await audits('auth.email_verified'))[0]!.metadata).toMatchObject({ signedIn: true, replacedSessionOf: other.user.id });
+    expect((await audits('auth.email_verified'))[0]!.metadata).toMatchObject({ signedIn: true, browser: 'same', replacedSessionOf: other.user.id });
+    // A2: también queda en la auditoría de la cuenta cuya sesión se cerró.
+    const replaced = await audits('auth.session_replaced');
+    expect(replaced).toHaveLength(1);
+    expect(replaced[0]!.user_id).toBe(other.user.id);
   });
 
   it('con una sesión de la misma cuenta se rota (cookie distinta)', async () => {
@@ -98,10 +103,13 @@ describe('2D.1 sesión al verificar el email', () => {
       return c;
     })();
     const before = [...c2.cookies.values()][0];
-    const t2 = await createEmailToken(ctx.deps, user.id, 'verify_email');
+    // A1: el enlace solo inicia sesión en el navegador del registro (cookie ligada al enlace).
+    const nonce = randomToken();
+    c2.cookies.set('__Host-enregla_verify', nonce);
+    const t2 = await createEmailToken(ctx.deps, user.id, 'verify_email', null, { browserBindingHash: sha256(nonce) });
     const res = await c2.post('/api/auth/verify-email', { token: t2 });
     expect(json(res)).toMatchObject({ signedIn: true, replacedSession: false });
-    expect([...c2.cookies.values()][0]).not.toBe(before);
+    expect(c2.cookies.get('__Host-enregla_session')).not.toBe(before);
     void client;
     void token;
   });

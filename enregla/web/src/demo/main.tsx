@@ -31,6 +31,9 @@ configurePlatform({
   loginPrefill: { email: DEMO_EMAIL, password: DEMO_PASSWORD },
   notes: DEMO_NOTES,
   online: demoOnline,
+  // A3: la demo se sirve en el mismo origen que la app real: almacén IndexedDB, canales entre pestañas y
+  // bloqueos propios (`enregla-demo-…`). Nunca lee, borra ni avisa sobre la cola, las copias o la sesión reales.
+  storageNamespace: 'demo',
 });
 getDb();
 initDownloads();

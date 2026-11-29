@@ -57,6 +57,7 @@ export async function closeTestApp(ctx: TestCtx): Promise<void> {
 }
 
 const TABLES = [
+  'email_link_unsubscribes',
   'lifecycle_emails',
   'alert_marks',
   'responsible_verifications',
@@ -218,3 +219,5 @@ export async function backdateConfig(ctx: TestCtx, orgId: string, ref: Date = FI
 
 /** 2C (H5): clave privada RSA para las configuraciones de producción de las pruebas (KIOSK_PIN_PRIVATE_KEY). */
 export const TEST_KIOSK_PIN_KEY = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+/** B2: clave de los enlaces de baja (obligatoria en producción). */
+export const TEST_EMAIL_LINK_SECRET = 'clave-de-pruebas-de-enlaces-de-baja-0123456789';

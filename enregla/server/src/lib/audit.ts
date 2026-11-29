@@ -5,6 +5,7 @@ import { json } from '../db/index.js';
 export type AuditEvent =
   | 'auth.register'
   | 'auth.email_verified'
+  | 'auth.session_replaced'
   | 'account.email_preferences'
   | 'auth.login'
   | 'auth.login_failed'

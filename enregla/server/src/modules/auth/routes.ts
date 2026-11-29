@@ -8,9 +8,13 @@ import { enforce } from '../../lib/rate-limit.js';
 import { checkPasswordPolicy, getDummyHash, hashSecret, verifySecret } from '../../lib/password.js';
 import { audit } from '../../lib/audit.js';
 import { emails, mailCtxFrom } from '../../lib/emails.js';
-import { clearSessionCookie, createSession, deleteUserSessions, setSessionCookie } from './sessions.js';
+import { clearSessionCookie, clearVerifyCookie, createSession, deleteUserSessions, setSessionCookie, setVerifyCookie, verifyCookieName } from './sessions.js';
 import { queueOnce } from '../notifications/followup.js';
-import { consumeEmailToken, createEmailToken, invalidateUserTokens, peekEmailToken } from './tokens.js';
+import { consumeEmailToken, createEmailToken, invalidateUserTokens, peekEmailToken, TOKEN_TTL_MS } from './tokens.js';
+import { isWellFormedToken, randomToken, safeEqual, sha256 } from '../../lib/crypto.js';
+
+/** Hash con el que se compara una cookie de registro ausente o mal formada (misma operación, nunca coincide). */
+const NO_BINDING = sha256('enregla-no-browser-binding');
 
 export function userView(u: { id: string; email: string; name: string; email_verified_at: Date | null; created_at?: Date }) {
   return {
@@ -34,10 +38,10 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   const ACCEPTED = { message: 'Si los datos son correctos, recibirás un email en unos minutos.' };
 
   /** Email de verificación limitado por cuenta (clave propia, separada de la de reset). Se omite en silencio si se supera. */
-  async function sendVerification(userId: string, email: string, opts: { pendingAccount?: boolean } = {}): Promise<void> {
+  async function sendVerification(userId: string, email: string, opts: { pendingAccount?: boolean; browserBindingHash?: string } = {}): Promise<void> {
     const r = await rateLimiter.hit(`verify:acct:${email}`, config.rateLimits.verifyAccount);
     if (!r.allowed) return;
-    const token = await createEmailToken(deps, userId, 'verify_email');
+    const token = await createEmailToken(deps, userId, 'verify_email', null, opts.browserBindingHash ? { browserBindingHash: opts.browserBindingHash } : {});
     app.sendMail(emails.verifyEmail(ctx, email, token, opts));
   }
 
@@ -47,6 +51,12 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const policy = checkPasswordPolicy(body.password, { email: body.email, name: body.name });
     if (policy) throw policyError(policy);
     const ip = req.ip;
+    // A1/A2: cookie de registro de este navegador. Se fija SIEMPRE (la respuesta no revela si el email ya
+    // tenía cuenta), pero su hash solo se liga al enlace de verificación si este registro crea la cuenta:
+    // en un registro repetido la contraseña la eligió el primero, así que no se liga nada.
+    const browserNonce = randomToken();
+    const browserBindingHash = sha256(browserNonce);
+    setVerifyCookie(reply, deps, browserNonce, TOKEN_TTL_MS.verify_email);
     // Todo lo que depende de si el email existe se hace DESPUÉS de responder, para que el
     // tiempo de respuesta sea el mismo exista o no la cuenta.
     app.runInBackground('register', async () => {
@@ -71,37 +81,58 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         .executeTakeFirst();
       if (!inserted) return;
       await audit(db, { event: 'auth.register', userId: inserted.id, ip });
-      await sendVerification(inserted.id, body.email);
+      await sendVerification(inserted.id, body.email, { browserBindingHash });
     });
     return reply.status(202).send(ACCEPTED);
   });
 
   /**
-   * Confirma el email y, con el mismo enlace de un solo uso (y su caducidad de 24 h), inicia sesión: misma
-   * rotación y misma cookie que el login. Si el navegador ya tenía una sesión de OTRA cuenta, se cierra
-   * (nunca se mezclan dos cuentas) y la respuesta lo indica (`replacedSession`). Una sesión de la misma
-   * cuenta se rota. Queda en la auditoría (`auth.email_verified` con `signedIn`).
+   * Confirma el email. Inicia sesión SOLO si el enlace se abre en el navegador en que se hizo el registro
+   * (A1/A2): la petición trae la cookie de registro y su hash es el ligado a este enlace. Entonces, misma
+   * rotación y misma cookie que el login; si el navegador tenía la sesión de OTRA cuenta, se cierra (nunca se
+   * mezclan dos cuentas), se dice (`replacedSession`) y queda en la auditoría de las dos cuentas.
+   * En cualquier otro caso (otro navegador u otro dispositivo, enlace reenviado por otra persona, registro
+   * repetido) el email queda confirmado pero NO se inicia sesión ni se toca la sesión que hubiera:
+   * `signedIn: false` y la web pide la contraseña (o restablecerla). Misma forma de respuesta, sin cookies
+   * nuevas y la misma comparación en tiempo constante haya o no cookie.
    */
   app.post('/verify-email', async (req, reply) => {
     await enforce(rateLimiter, `token:ip:${req.ip}`, config.rateLimits.tokenIp);
     const { token } = parse(S.tokenBody, req.body);
+    const presented = req.cookies[verifyCookieName(deps)];
     const row = await consumeEmailToken(deps, token, 'verify_email');
     if (!row) throw invalidToken();
+    const presentedHash = typeof presented === 'string' && isWellFormedToken(presented) ? sha256(presented) : NO_BINDING;
+    const sameBrowser = safeEqual(presentedHash, row.browser_binding_hash ?? NO_BINDING) && row.browser_binding_hash != null && presentedHash !== NO_BINDING;
     const user = await db
       .updateTable('users')
       .set({ email_verified_at: sql<Date>`coalesce(email_verified_at, now())` })
       .where('id', '=', row.user_id)
       .returning(['id', 'email', 'name', 'email_verified_at', 'created_at'])
       .executeTakeFirstOrThrow();
-    const replacedSession = !!req.auth && req.auth.user.id !== user.id;
-    // Rotación: cualquier sesión presentada en esta petición se descarta (la de otra cuenta, también).
-    if (req.auth) await db.deleteFrom('sessions').where('id', '=', req.auth.sessionId).execute();
-    const sessionToken = await createSession(deps, user.id, req);
-    setSessionCookie(reply, deps, sessionToken);
-    await audit(db, { event: 'auth.email_verified', userId: user.id, ip: req.ip, metadata: { signedIn: true, ...(replacedSession ? { replacedSessionOf: req.auth!.user.id } : {}) } });
+    let replacedSession = false;
+    if (sameBrowser) {
+      replacedSession = !!req.auth && req.auth.user.id !== user.id;
+      // Rotación: cualquier sesión presentada en esta petición se descarta (la de otra cuenta, también).
+      if (req.auth) await db.deleteFrom('sessions').where('id', '=', req.auth.sessionId).execute();
+      const sessionToken = await createSession(deps, user.id, req);
+      setSessionCookie(reply, deps, sessionToken);
+      // De un solo uso: la cookie de registro ya no sirve para nada más.
+      clearVerifyCookie(reply, deps);
+      if (replacedSession) {
+        await audit(db, { event: 'auth.session_replaced', userId: req.auth!.user.id, ip: req.ip, metadata: { reason: 'email_verified_other_account', byUser: user.id } });
+      }
+    }
+    await audit(db, {
+      event: 'auth.email_verified',
+      userId: user.id,
+      ip: req.ip,
+      metadata: { signedIn: sameBrowser, browser: sameBrowser ? 'same' : 'other', ...(replacedSession ? { replacedSessionOf: req.auth!.user.id } : {}) },
+    });
     // Bienvenida: una sola vez por persona (clave única), en la bandeja de salida.
     const welcome = await queueOnce(db, user.id, 'welcome', null, () => emails.welcome(ctx, user.email, user.id));
     if (welcome) app.deliverEmails([welcome]);
+    if (!sameBrowser) return { message: 'Email confirmado. Entra con la contraseña que elegiste al registrarte.', signedIn: false, replacedSession: false };
     return { message: 'Email confirmado.', user: userView(user), signedIn: true, replacedSession };
   });
 

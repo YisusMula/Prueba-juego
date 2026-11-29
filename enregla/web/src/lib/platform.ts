@@ -53,6 +53,13 @@ export type Platform = {
    * servidor puede simularlo (la demo tiene un interruptor «Simular sin conexión»).
    */
   online: { get: () => boolean; subscribe: (cb: () => void) => () => void };
+  /**
+   * A3: espacio propio de almacenamiento del entorno (null = la app real). Con un valor (la demo usa
+   * `demo`), la base IndexedDB de la cola y las copias sin conexión, los canales entre pestañas y los
+   * bloqueos de envío llevan otro nombre (`enregla-demo-offline`…): la demo, servida en el mismo origen,
+   * nunca lee, borra ni avisa sobre la cola, las copias o la sesión de la app real, ni al revés.
+   */
+  storageNamespace: string | null;
 };
 
 const defaults: Platform = {
@@ -63,6 +70,7 @@ const defaults: Platform = {
   canPrint: true,
   loginPrefill: null,
   notes: {},
+  storageNamespace: null,
   online: {
     get: () => (typeof navigator === 'undefined' ? true : navigator.onLine),
     subscribe: (cb) => {
@@ -80,6 +88,30 @@ export const platform: Platform = { ...defaults };
 
 export function configurePlatform(overrides: Partial<Platform>): void {
   Object.assign(platform, overrides);
+}
+
+/**
+ * A3: nombre de un almacén, canal o bloqueo del dispositivo (`enregla-offline`, `enregla-session`…) en el
+ * espacio del entorno: `enregla-demo-offline` en la demo, el mismo nombre en la app real.
+ */
+export function deviceName(base: `enregla-${string}`): string {
+  const ns = platform.storageNamespace;
+  return ns ? base.replace(/^enregla-/, `enregla-${ns}-`) : base;
+}
+
+/** Canal entre pestañas con el nombre del espacio del entorno (se crea al primer uso, ya configurado). */
+export function lazyChannel(base: `enregla-${string}`): () => BroadcastChannel | null {
+  const channels = new Map<string, BroadcastChannel>();
+  return () => {
+    if (typeof BroadcastChannel !== 'function') return null;
+    const name = deviceName(base);
+    let c = channels.get(name);
+    if (!c) {
+      c = new BroadcastChannel(name);
+      channels.set(name, c);
+    }
+    return c;
+  };
 }
 
 /** Aviso del entorno para un punto de la interfaz (null si no hay ninguno). */

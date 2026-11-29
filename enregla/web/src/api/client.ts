@@ -30,7 +30,8 @@ export type ErrorCode =
   | 'NETWORK_ERROR'
   | 'TIMEOUT'
   | 'QUEUE_OWNER_MISMATCH'
-  | 'UNVERIFIED_LIMIT';
+  | 'UNVERIFIED_LIMIT'
+  | 'RESUBSCRIBE_REQUIRES_LOGIN';
 
 export type ErrorDetail = { path: string; message: string };
 
