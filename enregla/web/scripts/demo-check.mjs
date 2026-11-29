@@ -144,17 +144,15 @@ async function step(name, fn) {
 }
 
 // ---------------------------------------------------------------------------
-// Ayudantes de navegación (escritorio: barra lateral; móvil: barra inferior y «Más»)
+// Ayudantes de navegación (escritorio: barra lateral; móvil: barra inferior)
 // ---------------------------------------------------------------------------
 const desktop = (s) => s.page.viewportSize().width >= 1024;
 async function nav(s, name) {
   const { f } = s;
   const main = f.getByRole('navigation', { name: 'Principal' });
   if (desktop(s)) return main.getByRole('link', { name, exact: true }).click();
-  if (['Hoy', 'Historial', 'Registrar', 'Informes'].includes(name)) return main.getByRole('link', { name, exact: true }).click();
-  await main.getByRole('link', { name: 'Más', exact: true }).click();
-  if (name === 'Ajustes') return;
-  await f.getByRole('link', { name: name === 'Alérgenos' ? /Carta de alérgenos/ : name }).click();
+  // Móvil: Hoy, Historial, Registrar, Alérgenos, Informes y Ajustes están en la barra inferior (2G).
+  await main.getByRole('link', { name, exact: true }).click();
 }
 const bar = (s) => s.f.getByRole('navigation', { name: 'Demo: ir a' });
 async function goFace(s, label) {
@@ -282,6 +280,7 @@ async function walkthrough(label, opts) {
     await expect(item).toContainText('Pendiente de revisar · no se muestra en la carta');
     await item.getByRole('button', { name: new RegExp(`Revisar Tarta demo ${stamp}`) }).click();
     await f.getByRole('dialog').getByRole('button', { name: 'Marcar los que faltan como «No contiene»' }).click();
+    await f.getByTestId('mark-rest-confirm').getByRole('button', { name: /^Sí, marcar/ }).click();
     await f.getByRole('dialog').getByRole('button', { name: 'Guardar plato' }).click();
     await expect(item).not.toContainText('Pendiente de revisar');
     // Botones que dentro del visor no funcionan: sustituidos.
@@ -326,7 +325,7 @@ async function walkthrough(label, opts) {
     await expect(f.getByRole('button', { name: 'Informe PDF' })).toHaveCount(0);
     await f.getByRole('button', { name: 'Ver vista previa del CSV' }).click();
     await expect(f.getByTestId('csv-preview')).toContainText('temperatura');
-    await expect(f.getByTestId('csv-preview')).toContainText(/filas y 72 columnas/);
+    await expect(f.getByTestId('csv-preview')).toContainText(/filas y 73 columnas/);
     await f.getByRole('button', { name: 'Ver el PDF de ejemplo' }).click();
     await expect(f.getByText(/PDF de ejemplo con los datos iniciales de la demo/).filter({ visible: true }).first()).toBeVisible();
     const img = f.getByTestId('pdf-preview').getByRole('img');

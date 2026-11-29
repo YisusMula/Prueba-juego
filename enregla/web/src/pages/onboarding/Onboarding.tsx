@@ -23,7 +23,7 @@ const STEPS = ['Tu local', 'Equipos', 'Limpieza', 'Personal', 'Datos del PDF'] a
 const DONE = STEPS.length;
 
 const BUSINESS_ICONS: Record<BusinessType, IconName> = {
-  bar: 'utensils',
+  bar: 'wine',
   restaurante: 'utensils',
   cafeteria: 'coffee',
   obrador: 'chef',

@@ -39,8 +39,10 @@ const MOBILE_NAV: NavItem[] = [
   { to: 'hoy', label: 'Hoy', icon: 'today' },
   { to: 'historial', label: 'Historial', icon: 'history' },
   { to: 'registrar', label: 'Registrar', icon: 'plus' },
+  // Alérgenos e Informes en el primer nivel (antes, Alérgenos solo se alcanzaba por «Más» → «Ajustes»).
+  { to: 'alergenos', label: 'Alérgenos', icon: 'utensils' },
   { to: 'informes', label: 'Informes', icon: 'report' },
-  { to: 'ajustes', label: 'Más', icon: 'menu' },
+  { to: 'ajustes', label: 'Ajustes', icon: 'settings' },
 ];
 
 function useLogout() {
@@ -276,13 +278,13 @@ function MobileNav() {
       aria-label="Principal"
       className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden no-print"
     >
-      <ul className="mx-auto grid max-w-xl grid-cols-5">
+      <ul className="mx-auto grid max-w-xl grid-cols-6">
         {MOBILE_NAV.map((item) => (
           <li key={item.to}>
             <NavLink
               to={path(item.to)}
               className={({ isActive }) =>
-                cn('flex min-h-16 flex-col items-center justify-center gap-0.5 text-xs font-semibold', isActive ? 'text-brand' : 'text-ink-muted')
+                cn('flex min-h-16 flex-col items-center justify-center gap-0.5 text-xs font-semibold [overflow-wrap:normal]', isActive ? 'text-brand' : 'text-ink-muted')
               }
             >
               {({ isActive }) =>
@@ -295,7 +297,7 @@ function MobileNav() {
                   </>
                 ) : (
                   <>
-                    <span className={cn('grid h-8 w-14 place-items-center rounded-full', isActive && 'bg-brand-soft')}>
+                    <span className={cn('grid h-8 w-12 place-items-center rounded-full', isActive && 'bg-brand-soft')}>
                       <Icon name={item.icon} size={22} />
                     </span>
                     {item.label}

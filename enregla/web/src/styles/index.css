@@ -63,7 +63,7 @@
   --ink: #15232d;
   --ink-muted: #4c5a63;
   --line: #d9d4c8;
-  --line-strong: #b9b2a3;
+  --line-strong: #8c8573; /* ≥ 3:1 sobre blanco y papel (WCAG 1.4.11) */
   --brand: #0d5c63;
   --brand-strong: #08454b;
   --brand-soft: #d5ebe9;
@@ -98,7 +98,7 @@
     --ink: #e7eef0;
     --ink-muted: #a5b4ba;
     --line: #2a3b44;
-    --line-strong: #3e535d;
+    --line-strong: #637a84; /* ≥ 3:1 sobre las superficies oscuras */
     --brand: #62c6c4;
     --brand-strong: #8ad9d6;
     --brand-soft: #123a3e;
@@ -128,7 +128,7 @@
   --ink: #e7eef0;
   --ink-muted: #a5b4ba;
   --line: #2a3b44;
-  --line-strong: #3e535d;
+  --line-strong: #637a84; /* ≥ 3:1 sobre las superficies oscuras */
   --brand: #62c6c4;
   --brand-strong: #8ad9d6;
   --brand-soft: #123a3e;

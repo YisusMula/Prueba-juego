@@ -3,7 +3,7 @@ import type { DB } from '../../db/index.js';
 import type { CleaningPlan, Organization } from '../../db/types.js';
 import { effectiveReferenceValues, esNumber, REMEASURE_ACTION, REMEASURE_MINUTES, UNVERIFIED_SIGNATURE_LABELS, offlineTime, unverifiedRecordSummary } from '../../schemas/index.js';
 import { latestVersion } from '../records/service.js';
-import { addDays, dayOfMonth, eachDay, isoWeekday, localDate, startOfIsoWeek, startOfMonth } from '../../lib/dates.js';
+import { addDays, addMonths, monthsOverdueText, dayOfMonth, eachDay, isoWeekday, localDate, startOfIsoWeek, startOfMonth } from '../../lib/dates.js';
 
 /** Último día del periodo (semana ISO o mes) que contiene `date`; el propio día si es diario. */
 export function periodEnd(plan: { frequency: Freq }, date: string): string {
@@ -44,8 +44,34 @@ export function periodStart(plan: { frequency: Freq }, date: string): string {
  * o, desde 2C (H2), un registro anotado sin conexión y recibido otro día. Cuenta en el día del hecho
  * (effective_at), pero se señala como «registrado después» en Hoy, el cumplimiento y el PDF.
  */
+/**
+ * «Cumplida gracias a un registro posterior»: solo si el registro llegó (o se corrigió) un día DESPUÉS del
+ * hecho Y, en una corrección, la versión que corrige NO cumplía ya la tarea. Una corrección de un registro
+ * hecho a tiempo (p. ej. arreglar una cifra tecleada mal, o la persona que firmó) no es «cumplida mediante
+ * corrección posterior». La versión anterior cumplía si era del mismo equipo / plan / registro personalizado
+ * y, en limpieza, estaba completa; si esa versión era a su vez un registro sin conexión recibido otro día,
+ * la tarea tampoco se cumplió a tiempo.
+ */
 const lateAmendment = (tz: string) =>
-  sql<boolean>`((r.amends_record_id IS NOT NULL OR r.offline) AND (r.created_at AT TIME ZONE ${tz})::date > (r.effective_at AT TIME ZONE ${tz})::date)`;
+  sql<boolean>`(
+    (r.created_at AT TIME ZONE ${tz})::date > (r.effective_at AT TIME ZONE ${tz})::date
+    AND (
+      r.offline
+      OR (
+        r.amends_record_id IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM records o
+          WHERE o.id = r.amends_record_id
+            AND o.type = r.type
+            AND o.equipment_id IS NOT DISTINCT FROM r.equipment_id
+            AND o.cleaning_plan_id IS NOT DISTINCT FROM r.cleaning_plan_id
+            AND o.custom_template_id IS NOT DISTINCT FROM r.custom_template_id
+            AND (o.type <> 'limpieza' OR o.data->>'completed' = 'true')
+            AND NOT (o.offline AND (o.created_at AT TIME ZONE ${tz})::date > (o.effective_at AT TIME ZONE ${tz})::date)
+        )
+      )
+    )
+  )`;
 
 const startOf = (date: string, tz: string) => sql<Date>`(${date}::date)::timestamp AT TIME ZONE ${tz}`;
 const endOf = (date: string, tz: string) => sql<Date>`(${date}::date + 1)::timestamp AT TIME ZONE ${tz}`;
@@ -425,14 +451,13 @@ export async function computeToday(db: DB, org: Organization, now = new Date()) 
       .limit(1)
       .executeTakeFirst();
     const since = last?.effective_at ?? t.created_at;
-    const limit = new Date(now);
-    limit.setUTCMonth(limit.getUTCMonth() - t.reminder_months!);
+    const limit = addMonths(now, -t.reminder_months!);
     if (since.getTime() < limit.getTime()) {
       alerts.unshift({
         kind: 'registro_personalizado_vencido',
         recordId: t.id,
         createdAt: since.toISOString(),
-        message: `${t.name}: ${last ? 'han pasado' : 'no consta en'} más de ${t.reminder_months} ${t.reminder_months === 1 ? 'mes' : 'meses'}${last ? ' desde el último registro' : ''}`,
+        message: monthsOverdueText(t.name, t.reminder_months!, !!last),
       });
     }
   }

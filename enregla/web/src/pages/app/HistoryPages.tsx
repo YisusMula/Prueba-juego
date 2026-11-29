@@ -294,6 +294,7 @@ function RecordDetails({ record: r }: { record: AppRecord }) {
         { label: 'Temperatura en el centro', value: <span className="font-display text-2xl tabular">{formatTemp(r.data.coreTemp)}</span> },
         { label: 'Referencia aplicada', value: `${formatTemp(r.data.referenceTemp)} o más${r.data.freshEgg ? ', con huevo fresco' : ''} (orientativa, configurable en Ajustes)` },
         { label: 'Tiempo', value: r.data.minutes != null ? `${r.data.minutes} min` : '—' },
+        ...(r.data.minutesAtTemp != null ? [{ label: 'Tiempo a esa temperatura', value: `${r.data.minutesAtTemp} min` }] : []),
         { label: 'Resultado', value: r.data.outOfRange ? <Badge tone="bad" icon="alert">No llega a la referencia</Badge> : <Badge tone="ok" icon="check">Alcanza la referencia</Badge> },
         { label: 'Acción correctora', value: r.data.correctiveAction ?? '—' },
       );
@@ -586,7 +587,7 @@ function AmendForm({ record, close, onCancel }: { record: AppRecord; close: bool
               : 'El registro original no se borra: se guarda una versión corregida con el motivo, tu nombre y la hora.'}
           </p>
         </div>
-        <Button variant="ghost" onClick={onCancel}>
+        <Button variant="ghost" className="shrink-0 whitespace-nowrap" onClick={onCancel}>
           Cancelar
         </Button>
       </div>

@@ -296,7 +296,7 @@ describe('bajos', () => {
     const o = await setupOwner(ctx, 'b1@example.com');
     await sql`UPDATE organizations SET created_at = ${new Date(at('2026-11-08'))} WHERE id = ${o.org.id}`.execute(ctx.deps.db);
     const pdf = pdfToText((await o.client.get(`${o.base}/reports/pdf?from=2026-11-01&to=2026-11-10`)).rawPayload);
-    expect(pdf).toMatch(/de 3 día\(s\) evaluados/);
+    expect(pdf).toMatch(/de 3 días evaluados/);
   });
 
   it('valores de referencia: dos cambios a la vez no se pisan', async () => {

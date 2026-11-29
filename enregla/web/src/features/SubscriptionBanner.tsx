@@ -61,7 +61,7 @@ export function SubscriptionBanner() {
             {isOwner ? null : 'Pide a la persona propietaria del local que active la suscripción.'}
           </p>
           {isOwner ? (
-            <Link to={path('facturacion')} className={buttonClasses('danger', 'md', 'shrink-0')}>
+            <Link to={path('facturacion')} className={buttonClasses('primary', 'md', 'shrink-0')}>
               <Icon name="card" size={20} /> Activar suscripción
             </Link>
           ) : null}

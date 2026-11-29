@@ -109,6 +109,14 @@ export function relativeDays(iso: string, now = new Date()): number {
 }
 
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/**
+ * Avance de una tarea diaria: «Pendiente hoy» / «Hecho hoy» si solo se pide una vez (nunca «0 de 1 vez hoy»),
+ * o «1 de 3 controles» / «0 de 2 veces hoy» si son varias.
+ */
+export function dailyProgress(done: number, required: number, many: string, suffix = ''): string {
+  if (required <= 1) return done >= 1 ? 'Hecho hoy' : 'Pendiente hoy';
+  return `${done} de ${required} ${many}${suffix}`;
+}
 /** «Queda 1 tarea» / «Quedan 3 tareas». */
 export const quedan = (n: number, one: string, many: string) => (n === 1 ? `Queda 1 ${one}` : `Quedan ${n} ${many}`);
 

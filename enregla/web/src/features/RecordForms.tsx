@@ -926,6 +926,7 @@ export function CocinadoForm(p: Props<'cocinado'>) {
   const [process, setProcess] = useState<CookingProcess | null>(p.initial?.process ?? null);
   const [value, setValue] = useState(numText(p.initial?.coreTemp));
   const [minutes, setMinutes] = useState(p.initial?.minutes != null ? String(p.initial.minutes) : '');
+  const [minutesAtTemp, setMinutesAtTemp] = useState(p.initial?.minutesAtTemp != null ? String(p.initial.minutesAtTemp) : '');
   const [freshEgg, setFreshEgg] = useState(p.initial?.freshEgg ?? false);
   const [action, setAction] = useState(p.initial?.correctiveAction ?? '');
   const { errors, submit } = useValidated(cocinadoData, p.onSubmit);
@@ -938,11 +939,12 @@ export function CocinadoForm(p: Props<'cocinado'>) {
   const liveError = value.trim() === '' || value.trim() === '−' ? null : num == null ? (p.large ? null : 'Escribe la temperatura con números (por ejemplo 72,5)') : !valid ? TEMP_RANGE_MESSAGE : null;
   const low = process != null && valid && num! < reference;
   const minutesError = minutes.trim() && !/^\d{1,4}$/.test(minutes.trim()) ? 'Escribe los minutos sin decimales' : null;
+  const atTempError = minutesAtTemp.trim() && !/^\d{1,4}$/.test(minutesAtTemp.trim()) ? 'Escribe los minutos sin decimales' : null;
   return (
     <FormShell
       {...p}
       danger={low}
-      disabled={!!liveError || !!minutesError}
+      disabled={!!liveError || !!minutesError || !!atTempError}
       submitLabel={p.submitLabel ?? (low ? 'Guardar con acción correctora' : 'Guardar')}
       onSubmit={(e) => {
         e.preventDefault();
@@ -950,7 +952,7 @@ export function CocinadoForm(p: Props<'cocinado'>) {
         if (!process) extra.process = 'Elige si es cocinado o regeneración';
         if (num == null) extra.coreTemp = 'Escribe la temperatura en el centro del producto';
         if (low && !action.trim()) extra.correctiveAction = 'No llega a la temperatura de referencia: indica qué has hecho';
-        submit({ product: product.trim(), process: process ?? undefined, freshEgg: egg, coreTemp: num ?? Number.NaN, minutes: minutes.trim() ? Number(minutes) : null, correctiveAction: action.trim() || null }, extra);
+        submit({ product: product.trim(), process: process ?? undefined, freshEgg: egg, coreTemp: num ?? Number.NaN, minutes: minutes.trim() ? Number(minutes) : null, minutesAtTemp: minutesAtTemp.trim() ? Number(minutesAtTemp) : null, correctiveAction: action.trim() || null }, extra);
       }}
     >
       <Field label="Producto" error={errors.product || server.product}>
@@ -1011,6 +1013,15 @@ export function CocinadoForm(p: Props<'cocinado'>) {
       ) : null}
       <Field label="Tiempo del tratamiento (minutos)" optional error={minutesError || errors.minutes || server.minutes} hint="Si aplica (por ejemplo, horneado de 45 minutos).">
         <Input inputMode="numeric" value={minutes} onChange={(e) => setMinutes(e.target.value)} maxLength={4} className="max-w-40" />
+      </Field>
+      <Field
+        label="Tiempo a esa temperatura (minutos)"
+        optional
+        error={atTempError || errors.minutesAtTemp || server.minutesAtTemp}
+        live
+        hint="Orientativo (AESAN): 70 °C en el centro durante al menos 2 minutos. Si lo anotas, consta en el informe; no es obligatorio y no genera ninguna alerta."
+      >
+        <Input inputMode="numeric" value={minutesAtTemp} onChange={(e) => setMinutesAtTemp(e.target.value)} maxLength={4} className={cn('max-w-40', p.large && 'min-h-16 text-xl')} />
       </Field>
       {low ? <CorrectiveAction value={action} onChange={setAction} suggestions={COOK_ACTIONS} error={errors.correctiveAction || server.correctiveAction} large={p.large} /> : null}
     </FormShell>

@@ -357,7 +357,7 @@ describe('I-1 cumplimiento mejorado por correcciones tardías', () => {
       writeFileSync(path.join(dir, 'r.pdf'), res.rawPayload);
       const text = execFileSync('pdftotext', ['-raw', path.join(dir, 'r.pdf'), '-'], { encoding: 'utf8' }).replace(/\s+/g, ' ');
       expect(text).toContain('Cumplimiento completado con registros posteriores');
-      expect(text).toContain('3 de noviembre de 2026: 1 tarea(s) cumplida(s) con una corrección o un registro anotado sin conexión recibido en un día posterior');
+      expect(text).toContain('3 de noviembre de 2026: 1 tarea cumplida con una corrección o un registro anotado sin conexión recibido en un día posterior');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

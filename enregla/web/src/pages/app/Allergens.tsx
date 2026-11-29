@@ -125,7 +125,7 @@ export function AllergensPage() {
                               {d.description ? <p className="text-ink-muted">{d.description}</p> : null}
                               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                                 {!d.allergensReviewed ? (
-                                  <Badge tone="warn" icon="alert" className="whitespace-normal">
+                                  <Badge tone="warn" icon="alert" wrap>
                                     Pendiente de revisar · no se muestra en la carta
                                   </Badge>
                                 ) : contains.length === 0 && traces.length === 0 ? (
@@ -151,7 +151,7 @@ export function AllergensPage() {
                                 <Button variant={d.allergensReviewed ? 'secondary' : 'primary'} icon="pencil" onClick={() => setEditing(d)} aria-label={`${d.allergensReviewed ? 'Editar' : 'Revisar'} ${d.name}`}>
                                   {d.allergensReviewed ? 'Editar' : 'Revisar'}
                                 </Button>
-                                <Button variant="ghost" icon="trash" onClick={() => setDeleting(d)} aria-label={`Eliminar ${d.name}`}>
+                                <Button variant="ghost" icon="trash" className="text-ink-muted hover:text-bad" onClick={() => setDeleting(d)} aria-label={`Eliminar ${d.name}`}>
                                   <span className="sr-only sm:not-sr-only">Eliminar</span>
                                 </Button>
                               </div>
@@ -202,6 +202,7 @@ function DishDialog({ dish, categories, onClose, onSaved }: { dish: Dish | null;
   const [description, setDescription] = useState(dish?.description ?? '');
   const [visible, setVisible] = useState(dish?.visible ?? true);
   const [allergens, setAllergens] = useState<Draft>(() => draftFrom(dish));
+  const [confirmRest, setConfirmRest] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [general, setGeneral] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -270,16 +271,34 @@ function DishDialog({ dish, categories, onClose, onSaved }: { dish: Dish | null;
             <p className={cn('text-sm font-semibold', reviewed ? 'text-ok' : 'text-warn')} aria-live="polite" data-testid="allergen-progress">
               {reviewed ? 'Revisión completa: los 14 alérgenos decididos.' : `Decididos ${decided} de 14. Faltan ${14 - decided}.`}
             </p>
-            {!reviewed && decided > 0 ? (
-              <Button
-                size="sm"
-                variant="quiet"
-                onClick={() => setAllergens((m) => Object.fromEntries(ALLERGENS.map((a) => [a, m[a] ?? 'no'])) as Draft)}
-              >
+            {!reviewed && decided > 0 && !confirmRest ? (
+              <Button size="sm" variant="quiet" onClick={() => setConfirmRest(true)} data-testid="mark-rest-no">
                 Marcar los que faltan como «No contiene»
               </Button>
             ) : null}
           </div>
+          {!reviewed && decided > 0 && confirmRest ? (
+            <div role="group" aria-label="Confirmar «No contiene»" className="mb-2 rounded-xl border-2 border-warn-solid bg-warn-soft p-3" data-testid="mark-rest-confirm">
+              <p className="font-semibold">
+                ¿Confirmas que los {14 - decided} alérgenos que faltan no están en este plato, ni como ingrediente ni como traza?
+              </p>
+              <p className="text-sm text-ink-muted">Solo si lo has comprobado en las fichas técnicas. Después podrás cambiar cualquiera de ellos.</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setAllergens((m) => Object.fromEntries(ALLERGENS.map((a) => [a, m[a] ?? 'no'])) as Draft);
+                    setConfirmRest(false);
+                  }}
+                >
+                  Sí, marcar {14 - decided} como «No contiene»
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => setConfirmRest(false)}>
+                  Cancelar
+                </Button>
+              </div>
+            </div>
+          ) : null}
           <ul className="divide-y divide-line rounded-2xl border border-line">
             {ALLERGENS.map((a: AllergenId) => (
               <li key={a} className={cn('flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center', allergens[a] == null && 'bg-warn-soft/40')}>
@@ -511,10 +530,13 @@ export function AllergensPrintPage() {
                   Plato
                 </th>
                 {ALLERGENS.map((a) => (
-                  <th key={a} scope="col" className="w-12 border border-line-strong p-1 align-bottom">
-                    <div className="flex flex-col items-center gap-1">
+                  <th key={a} scope="col" className="w-10 border border-line-strong p-1 align-bottom">
+                    {/* Nombre girado 90°: una palabra nunca se parte («Crustác/eos»), da igual lo estrecha que sea la columna. */}
+                    <div className="flex flex-col items-center gap-1.5">
                       <AllergenIcon id={a} size={28} />
-                      <span className="text-[10px] leading-tight font-semibold">{ALLERGEN_NAMES[a]}</span>
+                      <span className="rotate-180 text-xs leading-tight font-semibold whitespace-nowrap [writing-mode:vertical-rl]" data-testid="print-allergen-name">
+                        {ALLERGEN_NAMES[a]}
+                      </span>
                     </div>
                   </th>
                 ))}

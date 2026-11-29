@@ -6,7 +6,7 @@ import { effectiveReferenceValues, esNumber, REMEASURE_ACTION, REMEASURE_MINUTES
 import type { AlertKind, Compliance, CustomFrequency, MissingTask, OpenCooling, TodayTasks, VerificationSnapshot } from '@/api/types';
 import type { DemoState, DOrg, DRecord, EquipmentState, PlanState, TemplateState } from './state';
 import { latestVersion } from './records';
-import { addDays, dayOfMonth, dayStart, eachDay, iso, isoWeekday, localDate, startOfIsoWeek, startOfMonth } from './time';
+import { addDays, addMonths, monthsOverdueText, dayOfMonth, dayStart, eachDay, iso, isoWeekday, localDate, startOfIsoWeek, startOfMonth } from './time';
 
 export function isDue(plan: { frequency: CustomFrequency; weekday: number | null; monthDay: number | null }, date: string): boolean {
   if (plan.frequency === 'on_demand') return false;
@@ -165,14 +165,13 @@ export function computeToday(db: DemoState, org: DOrg, now = Date.now()): TodayT
   for (const t of allTemplates.filter((x) => x.reminderMonths != null)) {
     const last = live.filter((r) => r.customTemplateId === t.id).sort((a, b) => b.effectiveAt - a.effectiveAt)[0];
     const since = last?.effectiveAt ?? t.createdAt;
-    const limit = new Date(now);
-    limit.setUTCMonth(limit.getUTCMonth() - t.reminderMonths!);
+    const limit = addMonths(new Date(now), -t.reminderMonths!);
     if (since < limit.getTime()) {
       alerts.unshift({
         kind: 'registro_personalizado_vencido',
         recordId: t.id,
         createdAt: iso(since),
-        message: `${t.name}: ${last ? 'han pasado' : 'no consta en'} más de ${t.reminderMonths} ${t.reminderMonths === 1 ? 'mes' : 'meses'}${last ? ' desde el último registro' : ''}`,
+        message: monthsOverdueText(t.name, t.reminderMonths!, !!last),
       });
     }
   }

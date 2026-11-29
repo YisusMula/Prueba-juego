@@ -629,7 +629,7 @@ type Dish = {
 El slug son 22 caracteres aleatorios (128 bits). Para el QR, la SPA debe tener una ruta pública (p. ej. `/carta/{slug}`) que llame a este endpoint.
 ```ts
 200 {
-  organization: { name: string };
+  organization: { name: string; timezone: string };           // `timezone` (IANA): «Actualizado» se muestra en la hora del local, no en la del comensal
   allergens: { id: AllergenId; label: string; name: string }[]; // leyenda, en el orden oficial (name = nombre corto, NUEVO)
   statuses: { contains: 'Contiene'; traces: 'Puede contener trazas'; no: 'No contiene' };
   dishes: { name: string; category: string | null; description: string | null; allergens: AllergenMap }[]; // solo visibles Y revisados, en orden de carta (entrantes → principales → otras → postres → bebidas → sin categoría; `compareMenuCategories`) y nombre
@@ -949,7 +949,7 @@ Campos nuevos, todos opcionales; `null` o `''` los vacía:
 
 | Tipo | Entrada `data` | Almacenado | Alerta |
 |---|---|---|---|
-| `cocinado` | `{ product, process: 'cocinado' \| 'regeneracion', coreTemp, minutes?, correctiveAction? }` | + `referenceTemp` (la del local en ese momento), `outOfRange` | `coreTemp < referenceTemp` → `correctiveAction` obligatoria (400 `data.correctiveAction`) |
+| `cocinado` | `{ product, process: 'cocinado' \| 'regeneracion', coreTemp, minutes?, minutesAtTemp?, correctiveAction? }` | + `referenceTemp` (la del local en ese momento), `outOfRange`. `minutesAtTemp` (entero 0–1440, opcional): minutos que se mantuvo esa temperatura en el centro (orientativo AESAN: 70 °C ≥ 2 min); **no** es obligatorio ni genera alerta; el PDF («durante N min») y el CSV (`minutos_a_esa_temperatura`) lo muestran si existe | `coreTemp < referenceTemp` → `correctiveAction` obligatoria (400 `data.correctiveAction`) |
 | `enfriamiento` (inicio) | `{ phase: 'inicio', product, startTemp, notes? }` | igual | nunca |
 | `enfriamiento` (cierre) | `{ phase: 'fin', startRecordId, endTemp?, discarded?, correctiveAction? }` | `{ phase, startRecordId (raíz), product, startTemp, startedAt, endedAt, endTemp, minutes, targetTemp, maxMinutes, overTemp, overTime, discarded, outOfRange, correctiveAction }`; columna `related_record_id` = inicio | `endTemp > targetTemp`, `minutes > maxMinutes` o `discarded` → acción obligatoria. Sin `endTemp` y sin `discarded` → 400 `data.endTemp`. Segundo cierre del mismo inicio → **409**. Inicio inexistente o que no es un inicio → 404 |
 | `personalizado` | `{ templateId, items?: [{ itemId, ok }], reading?, answer?, notes?, correctiveAction? }` según el tipo de la plantilla | `{ templateId, templateName, kind, notes, items: [{ itemId, label, ok }], failed }` (lista), `{ reading, unit, min, max, outOfRange }` (valor) o `{ answer }` (sí/no); columna `custom_template_id` | algún punto «no», valor fuera de `[min, max]` o respuesta «No» → acción obligatoria. Lista: hay que contestar todos los puntos (400 `data.items`). Plantilla desactivada → 400 `data.templateId` (sus correcciones sí se admiten) |

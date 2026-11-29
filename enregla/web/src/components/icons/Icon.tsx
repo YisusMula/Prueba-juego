@@ -242,6 +242,8 @@ const PATHS = {
       <path d="M16 10.5h1.5a2.5 2.5 0 010 5H16M3 21h14M8 3.5c-.6.8-.6 1.7 0 2.5M12 3.5c-.6.8-.6 1.7 0 2.5" />
     </>
   ),
+  /** Copa (bar): distingue «Bar» de «Restaurante» (cubiertos). */
+  wine: <path d="M7 3h10l-.6 6.2a4.4 4.4 0 01-8.8 0L7 3zM12 13.6V21M8.5 21h7M7.4 8h9.2" />,
 } as const;
 
 export type IconName = keyof typeof PATHS;

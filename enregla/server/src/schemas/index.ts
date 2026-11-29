@@ -527,6 +527,11 @@ export const cocinadoData = z.object({
   coreTemp: temperature(),
   /** Tiempo del tratamiento en minutos, si aplica. */
   minutes: z.number().int('Escribe los minutos sin decimales').min(0, 'Los minutos no pueden ser negativos').max(1440, 'Como máximo 1440 minutos').optional().nullable(),
+  /**
+   * Tiempo que se mantuvo la temperatura del centro (minutos). OPCIONAL y orientativo: la AESAN indica
+   * 70 °C en el centro al menos 2 minutos. No es obligatorio ni genera alerta; el PDF lo muestra si existe.
+   */
+  minutesAtTemp: z.number().int('Escribe los minutos sin decimales').min(0, 'Los minutos no pueden ser negativos').max(1440, 'Como máximo 1440 minutos').optional().nullable(),
   /** Plato con huevo fresco: la referencia sube (75 °C por defecto, guía de Andalucía). */
   freshEgg: z.boolean().optional().default(false),
   /** Obligatoria si no alcanza la temperatura de referencia del local (lo comprueba el servidor). */

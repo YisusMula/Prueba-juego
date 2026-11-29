@@ -259,6 +259,8 @@ export function seedDemo(nowMs = Date.now()): DemoState {
       freshEgg: false,
       coreTemp: lowCook ? 61.5 : round1(70 + rand() * 12),
       minutes: 20 + Math.floor(rand() * 40),
+      // Opcional: en algunos días se anota el tiempo a esa temperatura (sin consumir el azar de la semilla).
+      minutesAtTemp: i % 3 === 0 ? 2 : null,
       referenceTemp: REFERENCE_DEFAULTS.cookingMinTemp,
       outOfRange: lowCook,
       correctiveAction: lowCook ? 'Se prolongó la cocción hasta superar 70 °C en el centro' : null,

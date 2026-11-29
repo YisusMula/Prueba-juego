@@ -150,7 +150,11 @@ test('solo lectura: aviso persistente, formularios deshabilitados e informes dis
   );
   await login(page, email, password);
   await expect(page.getByTestId('read-only-banner')).toContainText('Modo solo lectura');
-  await page.getByRole('link', { name: 'Temperatura' }).first().click();
+  // «Hoy» desactiva los accesos de registro y lo explica (mismo patrón que «pendiente de eliminación»).
+  await expect(page.getByRole('main').getByRole('button', { name: 'Temperatura' })).toBeDisabled();
+  await expect(page.getByTestId('hoy-bloqueado')).toContainText('solo lectura');
+  // Por URL directa el formulario sigue protegido por el aviso y los campos deshabilitados.
+  await page.goto(page.url().replace(/\/hoy$/, '/registrar/temperatura'));
   await expect(page.getByTestId('write-guard')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Guardar temperatura' })).toBeDisabled();
   await page.getByRole('navigation', { name: 'Principal' }).getByRole('link', { name: 'Informes' }).click();

@@ -46,6 +46,8 @@ test('alérgenos: alta de plato y carta pública con filtro', async ({ page, bro
   // Se revisa el plato (se deciden los que faltan) y entonces sí aparece.
   await item.getByRole('button', { name: /Revisar Tarta de queso E2E/ }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Marcar los que faltan como «No contiene»' }).click();
+  await expect(page.getByTestId('mark-rest-confirm')).toContainText('¿Confirmas que los');
+  await page.getByTestId('mark-rest-confirm').getByRole('button', { name: /^Sí, marcar/ }).click();
   await expect(page.getByRole('dialog').getByTestId('allergen-progress')).toContainText('Revisión completa');
   await page.getByRole('dialog').getByRole('button', { name: 'Guardar plato' }).click();
   await expect(item).not.toContainText('Pendiente de revisar');

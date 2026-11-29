@@ -278,6 +278,8 @@ export type CocinadoStored = {
   freshEgg?: boolean;
   coreTemp: number;
   minutes: number | null;
+  /** Tiempo a esa temperatura (opcional; orientativo, sin alerta). */
+  minutesAtTemp?: number | null;
   referenceTemp: number;
   outOfRange: boolean;
   correctiveAction: string | null;
@@ -398,7 +400,7 @@ export type Dish = {
 };
 export type PublicMenuSettings = { enabled: boolean; slug: string; apiPath: string };
 export type PublicMenu = {
-  organization: { name: string };
+  organization: { name: string; timezone?: string };
   allergens: { id: AllergenId; label: string; name?: string }[];
   statuses: Record<AllergenStatus, string>;
   dishes: { name: string; category: string | null; description: string | null; allergens: AllergenMap }[];

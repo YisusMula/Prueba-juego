@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { RECORD_TYPES, RECORD_TYPE_LABELS, REFERENCE_DEFAULTS } from '@shared/schemas';
 import { useSearchParams } from 'react-router';
@@ -19,7 +19,7 @@ import { Icon } from '@/components/icons/Icon';
 import { ALERT_LABELS, RECORD_ICON, RECORD_TINT } from '@/features/recordMeta';
 import { DownloadButton } from '@/features/DownloadButton';
 import { FirstStepsCard, useShowFirstSteps } from '@/features/FirstSteps';
-import { periodDueText, startedAtText, plural, addDaysIso, formatLocalDate, formatLongDate, formatCompliance, formatRange, formatTemp, formatTime, localDateIn, relativeDays } from '@/lib/format';
+import { dailyProgress, periodDueText, startedAtText, plural, addDaysIso, formatLocalDate, formatLongDate, formatCompliance, formatRange, formatTemp, formatTime, localDateIn, relativeDays } from '@/lib/format';
 import { cn } from '@/lib/cn';
 import { storage } from '@/lib/storage';
 import { applyQueueToToday, pendingOf, pendingToday, useQueueItems, withQueuedCoolings } from '@/features/offline/OfflineQueue';
@@ -30,20 +30,22 @@ import type { QueueItem } from '@/lib/offlineQueue';
 // HOY
 // ===========================================================================
 export function TodayPage() {
-  const { orgId, org, tz, path } = useOrgContext();
+  const { orgId, org, tz, path, readOnly } = useOrgContext();
   useDocumentTitle('Hoy');
   const q = useToday(orgId);
   // 2C: lo anotado en este dispositivo y aún sin enviar.
   const queued = useQueueItems(useWebQueue(orgId));
   const [setupStep, setSetupStep] = useState(() => storage.getOnboarding(orgId));
   // Pendiente de eliminación: no se puede registrar, así que los accesos directos se muestran deshabilitados y explicados.
-  const blocked = !!org.deletionScheduledAt;
-  const blockedWhy = 'Este local está pendiente de eliminación: ahora no se pueden añadir registros. Puedes consultar el historial y descargar informes.';
+  // Un solo patrón para todo bloqueo de escritura (pendiente de eliminación o solo lectura): botones desactivados y una explicación.
+  const blocked = !!org.deletionScheduledAt || readOnly;
+  const blockedWhy = org.deletionScheduledAt
+    ? 'Este local está pendiente de eliminación: ahora no se pueden añadir registros. Puedes consultar el historial y descargar informes.'
+    : 'Este local está en solo lectura: ahora no se pueden añadir registros. Puedes consultar el historial y descargar informes.';
 
   return (
     <>
       <PageHeader
-        eyebrow={org.name}
         title={q.data ? <span className="inline-block first-letter:uppercase">{formatLongDate(q.data.date)}</span> : 'Hoy'}
         actions={
           blocked ? (
@@ -279,13 +281,13 @@ function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queu
                     <span className="block font-bold">{a.message}</span>
                     <span className="block text-sm text-ink-muted">
                       {a.kind === 'registro_personalizado_vencido'
-                        ? 'Toca para registrarlo'
+                        ? 'Ábrelo para registrarlo'
                         : a.kind === 'incidencia_abierta'
                           ? `Desde el ${formatLocalDate(localDateIn(tz, new Date(a.createdAt)))}`
                           : localDateIn(tz, new Date(a.createdAt)) === today
                             ? `A las ${formatTime(a.createdAt, tz)}`
                             : `El ${formatLocalDate(localDateIn(tz, new Date(a.createdAt)), { day: 'numeric', month: 'short' })} a las ${formatTime(a.createdAt, tz)}`}
-                      {a.kind === 'incidencia_abierta' ? ' · toca para cerrarla' : ''}
+                      {a.kind === 'incidencia_abierta' ? ' · ábrela para cerrarla' : ''}
                     </span>
                   </span>
                   <Icon name="chevronRight" className="shrink-0 text-ink-muted" />
@@ -326,7 +328,7 @@ function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queu
                     type="temperatura"
                     due={remeasureDue(t, now)}
                     title={remeasureDue(t, now) ? `Ya toca volver a medir: ${t.name}` : t.remeasure ? `Volver a medir: ${t.name}` : t.name}
-                    detail={`${t.done} de ${t.required} ${t.required === 1 ? 'control' : 'controles'} · ${formatRange(t.minTemp, t.maxTemp)}${sending(inQueue.equipment(t.equipmentId))}`}
+                    detail={`${dailyProgress(t.done, t.required, 'controles')} · ${formatRange(t.minTemp, t.maxTemp)}${sending(inQueue.equipment(t.equipmentId))}`}
                     extra={
                       t.lastReading
                         ? t.remeasure
@@ -356,7 +358,7 @@ function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queu
                     to={path(`registrar/personalizado?registro=${c.templateId}`)}
                     type="personalizado"
                     title={c.name}
-                    detail={`${c.frequency === 'daily' ? `${c.done} de ${c.required} ${c.required === 1 ? 'vez' : 'veces'} hoy` : periodDueText(c.frequency, c.dueDate, today)}${sending(inQueue.template(c.templateId))}`}
+                    detail={`${c.frequency === 'daily' ? dailyProgress(c.done, c.required, 'veces', ' hoy') : periodDueText(c.frequency, c.dueDate, today)}${sending(inQueue.template(c.templateId))}`}
 
                   />
                 ))}
@@ -387,7 +389,7 @@ function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queu
                     <span className="min-w-0 flex-1">
                       <span className="block font-semibold">{t.name}</span>
                       <span className="block text-sm text-ink-muted">
-                        {t.done} de {t.required} {t.required === 1 ? 'control' : 'controles'}
+                        {dailyProgress(t.done, t.required, 'controles')}
                         {t.lastReading ? ` · última ${formatTemp(t.lastReading.value)} a las ${formatTime(t.lastReading.at, tz)}` : ''}
                         {(t.correctedLater ?? 0) > 0 ? ` · ${t.correctedLater === 1 ? '1 con un registro posterior' : `${t.correctedLater} con un registro posterior`}` : ''}
                         {t.queued ? ` · ${t.queued} sin enviar (pendiente de enviar)` : ''}
@@ -441,7 +443,7 @@ function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queu
                 to={path(`registrar/temperatura?equipo=${t.equipmentId}`)}
                 type="temperatura"
                 title={t.name}
-                detail={`${t.done} de ${t.required} · ${formatRange(t.minTemp, t.maxTemp)}`}
+                detail={`${dailyProgress(t.done, t.required, 'controles')} · ${formatRange(t.minTemp, t.maxTemp)}`}
                 badge="Opcional hoy"
               />
             ))}
@@ -480,15 +482,18 @@ function TaskCard({
   badge?: 'Pendiente' | 'Volver a medir' | 'Opcional hoy' | 'En curso' | 'Más adelante' | 'Pendiente de enviar';
   dueLabel?: string;
 }) {
-  const { readOnly } = useOrgContext();
+  const { readOnly, org } = useOrgContext();
+  const blocked = readOnly || !!org.deletionScheduledAt;
+  const Wrapper = (blocked ? 'div' : Link) as typeof Link;
   return (
     <li>
-      <Link
+      <Wrapper
         to={to}
-        aria-disabled={readOnly || undefined}
+        aria-disabled={blocked || undefined}
         data-due={due || undefined}
         className={cn(
-          'group flex min-h-24 min-w-0 items-center gap-3 rounded-2xl border bg-surface p-4 shadow-card transition-[border-color,transform] hover:-translate-y-0.5 hover:border-brand',
+          'group flex min-h-24 min-w-0 items-center gap-3 rounded-2xl border bg-surface p-4 shadow-card transition-[border-color,transform]',
+          blocked ? 'cursor-not-allowed opacity-70' : 'hover:-translate-y-0.5 hover:border-brand',
           due ? 'border-2 border-bad-solid ring-4 ring-bad-solid/25' : 'border-line',
         )}
       >
@@ -514,8 +519,8 @@ function TaskCard({
             </span>
           ) : null}
         </span>
-        <Icon name="chevronRight" className="shrink-0 text-ink-muted transition-transform group-hover:translate-x-0.5" />
-      </Link>
+        {blocked ? null : <Icon name="chevronRight" className="shrink-0 text-ink-muted transition-transform group-hover:translate-x-0.5" />}
+      </Wrapper>
     </li>
   );
 }
@@ -546,7 +551,7 @@ function QueuedNotice({ items, tz }: { items: QueueItem[]; tz: string }) {
       <ul className="mt-2 space-y-0.5 text-sm">
         {pending.slice(-5).map((i) => (
           <li key={i.id}>
-            • {i.summary} · {formatTime(i.recordedAt, tz)}
+            <span aria-hidden="true">• </span>{i.summary} · {formatTime(i.recordedAt, tz)}
           </li>
         ))}
       </ul>
@@ -618,7 +623,7 @@ function SubscriptionCard({ notice }: { notice: SubNotice }) {
       </Badge>
       <p className="text-ink-muted">{notice.text}</p>
       {notice.cta ? (
-        <Link to={path('facturacion')} className={buttonClasses(notice.tone === 'bad' ? 'danger' : 'secondary', 'md', 'self-start')}>
+        <Link to={path('facturacion')} className={buttonClasses(notice.tone === 'bad' ? 'primary' : 'secondary', 'md', 'self-start')}>
           {notice.cta}
         </Link>
       ) : null}
@@ -812,7 +817,7 @@ export function ReportsPage() {
               <ErrorState error={compliance.error} onRetry={() => void compliance.refetch()} />
             ) : (
               <>
-                <ComplianceChart data={compliance.data} />
+                <ComplianceChart data={compliance.data} today={today} />
                 <MissingByDay data={compliance.data} />
               </>
             )}
@@ -863,7 +868,7 @@ export function MissingByDay({ data }: { data: Compliance }) {
         <>
           <p className="mt-1 text-sm text-ink-muted">
             {gapDays > 0 ? `${plural(gapDays, 'día', 'días')} con alguna tarea sin registrar o incompleta. ` : 'Nada sin registrar en periodos ya terminados. '}
-            {gapDays < days.length ? 'Lo marcado como pendiente aún está a tiempo. ' : ''}Toca un día para ver qué falta.
+            {gapDays < days.length ? 'Lo marcado como pendiente aún está a tiempo. ' : ''}Abre un día para ver qué falta.
           </p>
           <ul className="mt-2 max-h-[28rem] divide-y divide-line overflow-y-auto rounded-xl border border-line" data-testid="missing-days">
             {days.map((d) => (
@@ -1069,17 +1074,72 @@ function SnapshotSummary({ s }: { s: VerificationSnapshot }) {
   );
 }
 
+/**
+ * Niveles del gráfico: cada uno se distingue por color Y por trama (no depende solo del color).
+ * Trama: 100 % liso, 75–99 % puntos, 50–74 % rayas diagonales, menos del 50 % cuadrícula.
+ */
+const LEVELS = [
+  { id: 'full', label: '100 %', color: 'var(--ok-solid)', pattern: null },
+  { id: 'high', label: '75–99 %', color: 'var(--brand)', pattern: 'dots' },
+  { id: 'mid', label: '50–74 %', color: 'var(--warn-solid)', pattern: 'stripes' },
+  { id: 'low', label: 'menos del 50 %', color: 'var(--bad-solid)', pattern: 'grid' },
+] as const;
+type Level = (typeof LEVELS)[number];
+export const levelOf = (p: number): Level => (p >= 100 ? LEVELS[0] : p >= 75 ? LEVELS[1] : p >= 50 ? LEVELS[2] : LEVELS[3]);
+
+function LevelDefs({ uid }: { uid: string }) {
+  const mark = 'var(--surface)';
+  return (
+    <defs>
+      {LEVELS.filter((l) => l.pattern).map((l) => (
+        <pattern key={l.id} id={`${uid}-${l.id}`} width="6" height="6" patternUnits="userSpaceOnUse">
+          <rect width="6" height="6" fill={l.color} />
+          {l.pattern === 'dots' ? <circle cx="3" cy="3" r="1.3" fill={mark} /> : null}
+          {l.pattern === 'stripes' ? <path d="M-1 1 L1 -1 M0 6 L6 0 M5 7 L7 5" stroke={mark} strokeWidth="1.6" /> : null}
+          {l.pattern === 'grid' ? <path d="M0 3 H6 M3 0 V6" stroke={mark} strokeWidth="1.4" /> : null}
+        </pattern>
+      ))}
+      <pattern id={`${uid}-today`} width="6" height="6" patternUnits="userSpaceOnUse">
+        <rect width="6" height="6" fill="var(--surface-3)" />
+        <path d="M-1 1 L1 -1 M0 6 L6 0 M5 7 L7 5" stroke="var(--ink-muted)" strokeWidth="1" />
+      </pattern>
+    </defs>
+  );
+}
+
+/** Muestra de un nivel (leyenda), con la misma trama que las barras. */
+function LevelSwatch({ level, uid }: { level: Level | 'today'; uid: string }) {
+  const fill = level === 'today' ? `url(#${uid}-today)` : level.pattern ? `url(#${uid}-${level.id})` : level.color;
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" className="shrink-0">
+      <rect x="0.5" y="0.5" width="15" height="15" rx="2.5" fill={fill} stroke={level === 'today' ? 'var(--ink-muted)' : 'none'} strokeDasharray={level === 'today' ? '3 2' : undefined} />
+    </svg>
+  );
+}
+
 /** Gráfico de barras propio (SVG): % de tareas hechas por día. Con tabla accesible. */
-export function ComplianceChart({ data }: { data: Compliance }) {
+export function ComplianceChart({ data, today }: { data: Compliance; today?: string }) {
   const [showTable, setShowTable] = useState(false);
+  const uid = useId().replace(/:/g, '');
+  const wrap = useRef<HTMLDivElement>(null);
+  // El SVG se dibuja al ancho real (1 unidad = 1 px) para que las etiquetas midan lo que dicen (≥ 12 px).
+  const [W, setW] = useState(640);
+  useEffect(() => {
+    const el = wrap.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => setW(Math.max(240, Math.floor(el.getBoundingClientRect().width))));
+    ro.observe(el);
+    setW(Math.max(240, Math.floor(el.getBoundingClientRect().width)));
+    return () => ro.disconnect();
+  }, []);
   const days = data.days;
-  const W = 640;
-  const H = 200;
-  const pad = { l: 40, r: 8, t: 10, b: 28 };
+  const H = 220;
+  const pad = { l: 44, r: 8, t: 12, b: 32 };
   const innerW = W - pad.l - pad.r;
   const innerH = H - pad.t - pad.b;
   const bw = days.length ? innerW / days.length : innerW;
-  const labelEvery = Math.max(1, Math.ceil(days.length / 8));
+  // Una etiqueta cada tantas barras como quepan sin pisarse («29 nov» ≈ 46 px).
+  const labelEvery = Math.max(1, Math.ceil(54 / Math.max(bw, 1)));
   const summary = useMemo(() => {
     const withData = days.filter((d) => d.percent != null);
     const full = withData.filter((d) => (d.percent ?? 0) >= 100).length;
@@ -1087,8 +1147,18 @@ export function ComplianceChart({ data }: { data: Compliance }) {
   }, [days]);
 
   if (days.length === 0) return <p className="text-ink-muted">No hay días en este periodo.</p>;
+  // Sin tareas previstas (local nuevo o periodo sin controles): un mensaje, no un «—» enorme y un gráfico vacío.
+  if (data.overall.expected === 0) {
+    return (
+      <p className="rounded-2xl bg-surface-2 p-4 text-ink-muted" data-testid="compliance-empty">
+        <strong className="text-ink">Aún no hay tareas previstas en este periodo.</strong> Cuando haya equipos con controles diarios o planes de limpieza que toquen, aquí verás el porcentaje de tareas hechas.
+      </p>
+    );
+  }
   const anyCorrected = days.some((d) => (d.correctedLater ?? 0) > 0);
   const overall = data.overall.percent;
+  const inProgress = (d: { date: string }) => !!today && d.date === today;
+  const hasToday = days.some(inProgress);
   return (
     <div>
       <div className="mb-4 flex flex-wrap items-end gap-x-6 gap-y-2">
@@ -1108,46 +1178,57 @@ export function ComplianceChart({ data }: { data: Compliance }) {
         </p>
       </div>
       <figure>
-        <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label={`Porcentaje de tareas hechas por día, del ${formatLocalDate(data.from)} al ${formatLocalDate(data.to)}. Media: ${overall == null ? 'sin datos' : formatCompliance(overall)}.`}>
-          {[0, 50, 100].map((g) => {
-            const y = pad.t + innerH - (g / 100) * innerH;
-            return (
-              <g key={g}>
-                <line x1={pad.l} x2={W - pad.r} y1={y} y2={y} stroke="var(--line)" strokeDasharray={g === 0 ? undefined : '3 4'} />
-                <text x={pad.l - 6} y={y + 4} textAnchor="end" fontSize="13" fill="var(--ink-muted)">
-                  {formatCompliance(g)}
-                </text>
-              </g>
-            );
-          })}
-          {days.map((d, i) => {
-            const p = d.percent ?? 0;
-            const h = d.percent == null ? 0 : Math.max(2, (p / 100) * innerH);
-            const x = pad.l + i * bw + bw * 0.15;
-            const color = d.percent == null ? 'var(--surface-3)' : p >= 100 ? 'var(--ok-solid)' : p >= 75 ? 'var(--brand)' : p >= 50 ? 'var(--warn-solid)' : 'var(--bad-solid)';
-            return (
-              <g key={d.date}>
-                {d.percent == null ? (
-                  <rect x={x} y={pad.t + innerH - 3} width={bw * 0.7} height={3} rx={1} fill={color} />
-                ) : (
-                  <rect x={x} y={pad.t + innerH - h} width={bw * 0.7} height={h} rx={Math.min(3, bw * 0.2)} fill={color}>
-                    <title>{`${formatLocalDate(d.date)}: ${formatCompliance(p)} (${d.done} de ${d.expected})${(d.correctedLater ?? 0) > 0 ? `; ${correctedLaterText(d.correctedLater ?? 0)}` : ''}`}</title>
-                  </rect>
-                )}
-                {i % labelEvery === 0 ? (
-                  <text x={x + bw * 0.35} y={H - 8} textAnchor="middle" fontSize="13" fill="var(--ink-muted)">
-                    {formatLocalDate(d.date, { day: 'numeric', month: 'short' }).replace('.', '')}
+        <div ref={wrap}>
+          <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="block max-w-full" role="img" aria-label={`Porcentaje de tareas hechas por día, del ${formatLocalDate(data.from)} al ${formatLocalDate(data.to)}. Media: ${overall == null ? 'sin datos' : formatCompliance(overall)}.${hasToday ? ' El día de hoy aún está en curso.' : ''}`}>
+            <LevelDefs uid={uid} />
+            {[0, 50, 100].map((g) => {
+              const y = pad.t + innerH - (g / 100) * innerH;
+              return (
+                <g key={g}>
+                  <line x1={pad.l} x2={W - pad.r} y1={y} y2={y} stroke="var(--line)" strokeDasharray={g === 0 ? undefined : '3 4'} />
+                  <text x={pad.l - 6} y={y + 4} textAnchor="end" fontSize="12" fill="var(--ink-muted)">
+                    {formatCompliance(g)}
                   </text>
-                ) : null}
-              </g>
-            );
-          })}
-        </svg>
+                </g>
+              );
+            })}
+            {days.map((d, i) => {
+              const p = d.percent ?? 0;
+              const h = d.percent == null ? 0 : Math.max(2, (p / 100) * innerH);
+              const x = pad.l + i * bw + bw * 0.15;
+              const running = inProgress(d);
+              const level = d.percent == null ? null : levelOf(p);
+              const fill = running ? `url(#${uid}-today)` : level ? (level.pattern ? `url(#${uid}-${level.id})` : level.color) : 'var(--surface-3)';
+              return (
+                <g key={d.date}>
+                  {d.percent == null ? (
+                    <rect x={x} y={pad.t + innerH - 3} width={bw * 0.7} height={3} rx={1} fill={fill} />
+                  ) : (
+                    <rect x={x} y={pad.t + innerH - h} width={bw * 0.7} height={h} rx={Math.min(3, bw * 0.2)} fill={fill} stroke={running ? 'var(--ink-muted)' : undefined} strokeDasharray={running ? '3 2' : undefined}>
+                      <title>{`${formatLocalDate(d.date)}: ${formatCompliance(p)} (${d.done} de ${d.expected})${running ? '; el día aún está en curso' : ''}${(d.correctedLater ?? 0) > 0 ? `; ${correctedLaterText(d.correctedLater ?? 0)}` : ''}`}</title>
+                    </rect>
+                  )}
+                  {i % labelEvery === 0 ? (
+                    <text x={x + bw * 0.35} y={H - 10} textAnchor="middle" fontSize="12" fill="var(--ink-muted)">
+                      {formatLocalDate(d.date, { day: 'numeric', month: 'short' }).replace('.', '')}
+                    </text>
+                  ) : null}
+                </g>
+              );
+            })}
+          </svg>
+        </div>
         <figcaption className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-ink-muted">
-          <span className="inline-flex items-center gap-1.5"><span className="size-3 rounded-sm bg-ok-solid" /> {formatCompliance(100)}</span>
-          <span className="inline-flex items-center gap-1.5"><span className="size-3 rounded-sm bg-brand" /> 75–99{'\u202F'}%</span>
-          <span className="inline-flex items-center gap-1.5"><span className="size-3 rounded-sm bg-warn-solid" /> 50–74{'\u202F'}%</span>
-          <span className="inline-flex items-center gap-1.5"><span className="size-3 rounded-sm bg-bad-solid" /> menos del {formatCompliance(50)}</span>
+          {LEVELS.map((l) => (
+            <span key={l.id} className="inline-flex items-center gap-1.5">
+              <LevelSwatch level={l} uid={uid} /> {l.label}
+            </span>
+          ))}
+          {hasToday ? (
+            <span className="inline-flex items-center gap-1.5">
+              <LevelSwatch level="today" uid={uid} /> hoy (en curso)
+            </span>
+          ) : null}
         </figcaption>
       </figure>
       <button type="button" onClick={() => setShowTable((s) => !s)} aria-expanded={showTable} className="mt-3 min-h-11 font-semibold text-brand-strong underline underline-offset-4 dark:text-brand">

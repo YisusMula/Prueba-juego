@@ -187,7 +187,7 @@ function prepare(db: DemoState, org: DOrg, type: RecordType, raw: unknown, today
       const outOfRange = d.coreTemp < referenceTemp;
       if (outOfRange && !d.correctiveAction) throw validationError('data.correctiveAction', `No llega a la temperatura de referencia (${S.esNumber(referenceTemp)} °C en el centro${freshEgg ? ', con huevo fresco' : ''}): indica la acción correctora`);
       return {
-        data: { product: d.product, process: d.process, freshEgg, coreTemp: d.coreTemp, minutes: d.minutes ?? null, referenceTemp, outOfRange, correctiveAction: d.correctiveAction },
+        data: { product: d.product, process: d.process, freshEgg, coreTemp: d.coreTemp, minutes: d.minutes ?? null, minutesAtTemp: d.minutesAtTemp ?? null, referenceTemp, outOfRange, correctiveAction: d.correctiveAction },
         alert: outOfRange,
         equipmentId: null,
         cleaningPlanId: null,

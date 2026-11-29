@@ -173,7 +173,7 @@ describe('alérgenos y carta pública', () => {
     const pub = await ctx.app.inject({ method: 'GET', url });
     expect(pub.statusCode).toBe(200);
     const body = json(pub);
-    expect(body.organization).toEqual({ name: 'Local de owner@example.com' });
+    expect(body.organization).toEqual({ name: 'Local de owner@example.com', timezone: 'Europe/Madrid' });
     expect(body.dishes).toHaveLength(1);
     expect(body.dishes[0]).toEqual({ name: 'Ensalada', category: 'Entrantes', description: null, allergens: expect.objectContaining({ mustard: 'contains' }) });
     expect(body.allergens).toHaveLength(14);

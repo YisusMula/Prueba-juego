@@ -93,9 +93,10 @@ const badgeTone: Record<Tone, string> = {
 };
 
 /** Etiqueta de estado: SIEMPRE con texto (y normalmente icono), nunca solo color. */
-export function Badge({ tone = 'neutral', icon, children, className }: { tone?: Tone; icon?: IconName; children: ReactNode; className?: string }) {
+/** `wrap`: deja que el texto largo pase a varias líneas (por defecto una sola, sin partir). */
+export function Badge({ tone = 'neutral', icon, children, className, wrap }: { tone?: Tone; icon?: IconName; children: ReactNode; className?: string; wrap?: boolean }) {
   return (
-    <span className={cn('inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-sm font-semibold whitespace-nowrap', badgeTone[tone], className)}>
+    <span className={cn('inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-sm font-semibold', wrap ? 'max-w-full' : 'whitespace-nowrap', badgeTone[tone], className)}>
       {icon ? <Icon name={icon} size={15} strokeWidth={2.5} /> : null}
       {children}
     </span>
@@ -174,7 +175,10 @@ export function ProgressRing({ percent, size = 112, stroke = 12, label }: { perc
         />
       </svg>
       <div className="absolute inset-0 grid place-items-center text-center">
-        <span className="font-display text-2xl font-bold tabular">{formatCompliance(p)}</span>
+        {/* Con etiqueta accesible, la cifra visible se oculta a los lectores (si no, «67 % 67 %»). */}
+        <span className="font-display text-2xl font-bold tabular" aria-hidden={label ? true : undefined}>
+          {formatCompliance(p)}
+        </span>
       </div>
       {label ? <span className="sr-only">{label}</span> : null}
     </div>

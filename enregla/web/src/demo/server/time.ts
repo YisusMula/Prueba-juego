@@ -2,7 +2,7 @@
  * Fechas en la zona horaria del local, sin base de datos (equivalente a los
  * `(fecha::date)::timestamp AT TIME ZONE tz` del servidor).
  */
-export { addDays, dayOfMonth, diffDays, eachDay, isoWeekday, localDate, startOfIsoWeek, startOfMonth } from '../../../../server/src/lib/dates';
+export { addDays, addMonths, monthsOverdueText, dayOfMonth, diffDays, eachDay, isoWeekday, localDate, startOfIsoWeek, startOfMonth } from '../../../../server/src/lib/dates';
 
 const partsFmt = new Map<string, Intl.DateTimeFormat>();
 function fmt(tz: string): Intl.DateTimeFormat {

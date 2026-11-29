@@ -159,7 +159,7 @@ export async function publicMenuRoutes(app: FastifyInstance): Promise<void> {
     if (!/^[A-Za-z0-9_-]{22}$/.test(slug)) throw notFound('Carta');
     const org = await db
       .selectFrom('organizations')
-      .select(['id', 'name', 'subscription_status', 'trial_ends_at', 'stripe_subscription_id', 'deletion_scheduled_at', 'past_due_since'])
+      .select(['id', 'name', 'timezone', 'subscription_status', 'trial_ends_at', 'stripe_subscription_id', 'deletion_scheduled_at', 'past_due_since'])
       .where('public_menu_slug', '=', slug)
       .where('public_menu_enabled', '=', true)
       .executeTakeFirst();
@@ -180,7 +180,7 @@ export async function publicMenuRoutes(app: FastifyInstance): Promise<void> {
     reply.header('X-Robots-Tag', 'noindex, nofollow');
     const updatedAt = dishes.reduce<Date | null>((acc, d) => (!acc || d.updated_at > acc ? d.updated_at : acc), null);
     return {
-      organization: { name: org.name },
+      organization: { name: org.name, timezone: org.timezone },
       allergens: ALLERGEN_LEGEND,
       statuses: S.ALLERGEN_STATUS_LABELS,
       dishes: dishes.map((d) => ({ name: d.name, category: d.category, description: d.description, allergens: d.allergens })),

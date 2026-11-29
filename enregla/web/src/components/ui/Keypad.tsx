@@ -55,7 +55,7 @@ export function Keypad({
             onClick={() => press(k)}
             aria-label={label(k)}
             className={cn(
-              'grid min-h-16 place-items-center rounded-2xl border border-line bg-surface font-display text-3xl font-bold shadow-card transition-transform select-none active:scale-95 active:bg-surface-3 sm:min-h-[4.5rem]',
+              'grid min-h-16 place-items-center rounded-2xl border border-line bg-surface font-display text-3xl font-bold shadow-card transition-transform select-none active:scale-95 active:bg-surface-3 sm:min-h-[4.5rem] [@media(orientation:landscape)_and_(max-height:820px)]:min-h-16',
               (k === 'sign' || k === ',' || k === 'back') && 'bg-surface-2 text-2xl',
             )}
           >

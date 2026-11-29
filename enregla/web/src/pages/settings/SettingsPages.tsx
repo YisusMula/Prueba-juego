@@ -77,7 +77,6 @@ export function SettingsHubPage() {
         { to: 'ajustes/limpieza', icon: 'sparkles', title: 'Planes de limpieza', text: 'Zonas y frecuencias' },
         { to: 'ajustes/proveedores', icon: 'truck', title: 'Proveedores', text: 'Para las recepciones de mercancía' },
         { to: 'ajustes/registros', icon: 'clipboard', title: 'Registros personalizados', text: 'Agua, termómetros, mantenimiento y tus propios controles' },
-        { to: 'alergenos', icon: 'utensils', title: 'Carta de alérgenos', text: 'Platos, QR y versión imprimible' },
       ],
     },
     {
@@ -92,7 +91,6 @@ export function SettingsHubPage() {
       title: 'Cuenta y suscripción',
       items: [
         { to: 'facturacion', icon: 'card', title: 'Facturación', text: STATUS_LABELS[org.subscription.status], owner: true },
-        { to: 'informes', icon: 'report', title: 'Informes', text: 'PDF y CSV para la inspección' },
         { to: 'ajustes/auditoria', icon: 'shield', title: 'Registro de actividad', text: 'Quién hizo qué y cuándo', owner: true },
         { to: 'ajustes/datos', icon: 'download', title: 'Exportar o eliminar datos', text: 'Copia completa y baja del local', owner: true },
         { to: 'ajustes/cuenta', icon: 'key', title: 'Mi cuenta', text: 'Nombre, email, contraseña y sesiones' },
@@ -1316,7 +1314,8 @@ function BillingContent({
           <PlatformNote id="billing" />
         ) : !billing.billingEnabled ? (
           <Callout tone="info" icon="card" title="Los pagos online aún no están disponibles">
-            Este servidor todavía no tiene configurada la pasarela de pago. Tus datos y la prueba siguen funcionando con normalidad;
+            Este servidor todavía no tiene configurada la pasarela de pago.{' '}
+            {sub.readOnly ? 'Tus datos siguen ahí y puedes consultarlos y descargarlos;' : 'Tus datos y la prueba siguen funcionando con normalidad;'}
             {SUPPORT_EMAIL ? ` escríbenos a ${SUPPORT_EMAIL} para activar tu suscripción.` : ' contacta con soporte para activar tu suscripción.'}
           </Callout>
         ) : hasSubscription ? (

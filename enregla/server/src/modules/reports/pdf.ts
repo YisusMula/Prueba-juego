@@ -215,6 +215,9 @@ export function verificationLine(v: PdfVerification, tz: string, period?: { from
   return `Verificado por ${v.userName} (${ROLE_LABEL[v.userRole] ?? v.userRole}) el ${when} · ${what} del ${formatDateEs(v.from)} al ${formatDateEs(v.to)}${covers}${snap}${comment}${after}`;
 }
 
+/** «1 registro» / «3 registros». */
+const pl = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
 /** Texto de una tarea sin registrar (sección «Tareas sin registrar»). */
 export function missingText(m: PdfMissingItem): [string, string] {
   if (m.kind === 'enfriamiento') return [`Enfriamiento: ${m.name}`, 'Sin cerrar: no consta el final ni la temperatura alcanzada'];
@@ -266,17 +269,17 @@ function groupTitle(type: RecordType, rows: ReportRecord[]): { title: string; su
   const last = rows[rows.length - 1]!.data;
   if (type === 'temperatura') {
     const ranges = [...new Set(rows.map((r) => rangeText(r.data.minTemp, r.data.maxTemp)))];
-    return { title: String(last.equipmentName ?? '—'), subtitle: `Rango configurado: ${ranges.join('; ')}${ranges.length > 1 ? ' (cambió durante el periodo)' : ''} · ${rows.length} registro(s)` };
+    return { title: String(last.equipmentName ?? '—'), subtitle: `Rango configurado: ${ranges.join('; ')}${ranges.length > 1 ? ' (cambió durante el periodo)' : ''} · ${pl(rows.length, 'registro', 'registros')}` };
   }
   if (type === 'limpieza') {
     const items = (last.items as unknown[] | undefined)?.length ?? 0;
     const partial = rows.filter((r) => r.data.completed !== true && !r.amended_by).length;
-    return { title: String(last.planName ?? '—'), subtitle: `${items} zona(s) · ${rows.length} registro(s)${partial ? ` · ${partial} parcial(es)` : ''}` };
+    return { title: String(last.planName ?? '—'), subtitle: `${pl(items, 'zona', 'zonas')} · ${pl(rows.length, 'registro', 'registros')}${partial ? ` · ${pl(partial, 'parcial', 'parciales')}` : ''}` };
   }
   // Cada registro guarda el rango que tenía su plantilla: se listan todos los del periodo.
   const ranges = [...new Set(rows.map((r) => rangeText(r.data.min, r.data.max, String(r.data.unit ?? '')).trim()))];
   const kind = last.kind === 'checklist' ? 'Lista de comprobación' : last.kind === 'numeric' ? `Valor (${ranges.join('; ')}${ranges.length > 1 ? ', cambió durante el periodo' : ''})` : 'Sí / No';
-  return { title: String(last.templateName ?? '—'), subtitle: `${kind} · ${rows.length} registro(s)` };
+  return { title: String(last.templateName ?? '—'), subtitle: `${kind} · ${pl(rows.length, 'registro', 'registros')}` };
 }
 
 /**
@@ -337,6 +340,14 @@ export function createReportPdf(input: PdfInput, onError: (err: unknown) => void
     doc.moveDown(0.3);
   };
 
+  /** Alto que ocupa un texto con esa fuente y ancho (para reservar sitio ANTES de escribir un título). */
+  const heightOf = (text: string, font: string, size: number, w = width) => {
+    doc.font(font).fontSize(size);
+    return doc.heightOfString(pdfText(text), { width: w });
+  };
+  /** Alto máximo útil de una página (para saber si un bloque cabe entero en una página nueva). */
+  const pageContentHeight = () => doc.page.height - doc.page.margins.top - doc.page.margins.bottom;
+
   /** Pares «etiqueta: valor» en dos columnas (portada). */
   const keyValues = (rows: [string, string | null, string?][]) => {
     const labelW = 230;
@@ -390,7 +401,7 @@ export function createReportPdf(input: PdfInput, onError: (err: unknown) => void
       sectionTitle('Resumen del periodo');
       doc.font(F.regular).fontSize(8).fillColor(COLOR.muted).text(pdfText('Sobre todos los registros del periodo (aunque el informe incluya solo algunos tipos). El cumplimiento se calcula igual que en la aplicación, con la configuración vigente cada día.'), left, doc.y, { width });
       doc.moveDown(0.3);
-      const pct = sm.compliancePercent == null ? 'Sin tareas previstas en el periodo' : `${sm.compliancePercent} % (${sm.done} de ${sm.expected} tareas previstas)`;
+      const pct = sm.compliancePercent == null ? 'Sin tareas previstas en el periodo' : `${sm.compliancePercent} % (${sm.done} de ${pl(sm.expected, 'tarea prevista', 'tareas previstas')})`;
       const withoutAction = sm.alerts - sm.alertsWithAction;
       keyValues([
         ['Cumplimiento de las tareas previstas', pct],
@@ -407,7 +418,7 @@ export function createReportPdf(input: PdfInput, onError: (err: unknown) => void
         ['Registros anotados sin conexión (enviados después desde el dispositivo)', offlineSummaryText(sm.offline)],
         [
           'Días con tareas sin registrar',
-          sm.daysWithGaps === 0 ? `Ninguno (de ${sm.daysEvaluated} día(s) evaluados)` : `${sm.daysWithGaps} de ${sm.daysEvaluated} día(s) evaluados (detalle en «Tareas sin registrar», al final)`,
+          sm.daysWithGaps === 0 ? `Ninguno (de ${pl(sm.daysEvaluated, 'día evaluado', 'días evaluados')})` : `${sm.daysWithGaps} de ${pl(sm.daysEvaluated, 'día evaluado', 'días evaluados')} (detalle en «Tareas sin registrar», al final)`,
         ],
         [
           'Tareas cumplidas con un registro que llegó otro día (corrección o anotado sin conexión)',
@@ -418,7 +429,9 @@ export function createReportPdf(input: PdfInput, onError: (err: unknown) => void
     }
     // --- Verificación del responsable --------------------------------------------------------------
     if (input.verifications) {
-      sectionTitle('Verificación del responsable', 11, 60);
+      // El título no queda solo: se reserva sitio para él y para la primera línea (que con datos largos ocupa varias).
+      const firstLine = input.verifications.length === 0 ? 'Ningún responsable ha marcado como revisado este periodo en la aplicación. Puede firmarse a mano en el espacio del final.' : `• ${verificationLine(input.verifications[0]!, tz, { from: input.from, to: input.to })}`;
+      sectionTitle('Verificación del responsable', 11, 24 + Math.min(heightOf(firstLine, F.regular, 9), pageContentHeight() - 60));
       if (input.verifications.length === 0) {
         doc.font(F.regular).fontSize(9).fillColor(COLOR.muted).text(pdfText('Ningún responsable ha marcado como revisado este periodo en la aplicación. Puede firmarse a mano en el espacio del final.'), left, doc.y, { width });
       } else {
@@ -436,17 +449,10 @@ export function createReportPdf(input: PdfInput, onError: (err: unknown) => void
     // I-1: días cuyo cumplimiento mejoró por correcciones hechas en un día posterior.
     const notesWithLate = (input.dayNotes ?? []).filter((d) => d.correctedLater > 0);
     if (notesWithLate.length > 0) {
-      sectionTitle('Cumplimiento completado con registros posteriores', 11, 60);
-      doc
-        .font(F.regular)
-        .fontSize(8)
-        .fillColor(COLOR.muted)
-        .text(
-          pdfText(
-            'En estos días, alguna tarea prevista figura como cumplida gracias a un registro que llegó en un día POSTERIOR al del hecho: una corrección (enmienda) o un registro anotado sin conexión y recibido después. Cada uno figura en las tablas con su fecha real de registro o de recepción (en las correcciones, también autor y motivo).',
-          ),
-          { width },
-        );
+      const lateIntro =
+        'En estos días, alguna tarea prevista figura como cumplida gracias a un registro que llegó en un día POSTERIOR al del hecho: una corrección (enmienda) o un registro anotado sin conexión y recibido después. Cada uno figura en las tablas con su fecha real de registro o de recepción (en las correcciones, también autor y motivo).';
+      sectionTitle('Cumplimiento completado con registros posteriores', 11, 24 + heightOf(lateIntro, F.regular, 8) + 26);
+      doc.font(F.regular).fontSize(8).fillColor(COLOR.muted).text(pdfText(lateIntro), left, doc.y, { width });
       doc.moveDown(0.2);
       for (const d of notesWithLate) {
         ensure(14);
@@ -455,7 +461,7 @@ export function createReportPdf(input: PdfInput, onError: (err: unknown) => void
           .font(F.regular)
           .fontSize(8.5)
           .fillColor(COLOR.text)
-          .text(pdfText(`${formatDateEs(d.date)}: ${d.correctedLater} tarea(s) cumplida(s) con una corrección o un registro anotado sin conexión recibido en un día posterior${pct}.`), left, doc.y, { width });
+          .text(pdfText(`${formatDateEs(d.date)}: ${d.correctedLater === 1 ? '1 tarea cumplida con una corrección o un registro anotado sin conexión recibido' : `${d.correctedLater} tareas cumplidas con una corrección o un registro anotado sin conexión recibido`} en un día posterior${pct}.`), left, doc.y, { width });
       }
       doc.moveDown(0.8);
     }
@@ -551,13 +557,39 @@ export function createReportPdf(input: PdfInput, onError: (err: unknown) => void
           fresh = true;
         }
       };
-      return { drawHeader, drawRow };
+      /** Alto de la cabecera (sin la línea de «continuación»). */
+      const headerHeight = () => {
+        doc.font(F.bold).fontSize(8);
+        return Math.max(...cols.map((c, i) => doc.heightOfString(pdfText(c.header), { width: widths[i]! - 6 }))) + 6;
+      };
+      /**
+       * Lo que hay que reservar para que una cabecera NO quede sola al pie de página: la cabecera más la primera
+       * fila entera (si cabe en una página) o, si es tan alta que se partiría, un trozo mínimo de ella.
+       */
+      const headerPlusFirstRow = (cells: string[], o: RowStyle) => {
+        const n = cells.length;
+        const rowH = Math.max(...cells.map((c, i) => cellHeight(c, i, n, o))) + 2 * PAD;
+        return headerHeight() + (rowH <= pageContentHeight() - 60 ? rowH : 60);
+      };
+      return { drawHeader, drawRow, headerPlusFirstRow };
     }
+
+    /** Estilo de la fila de un registro (alerta, corrección, limpieza parcial, enfriamiento sin cerrar). */
+    const styleOf = (type: RecordType, r: ReportRecord): RowStyle => {
+      // H-A3: un enfriamiento sin cerrar pasado su tiempo máximo se resalta como una alerta.
+      const unclosed =
+        type === 'enfriamiento' &&
+        r.data.phase === 'inicio' &&
+        r.amends_record_id == null &&
+        !r.closed_by &&
+        input.coolingMaxMinutes != null &&
+        genTime - r.effective_at.getTime() >= input.coolingMaxMinutes * 60_000;
+      return { alert: r.alert || unclosed, amendment: r.amends_record_id != null || r.amended_by != null, partial: type === 'limpieza' && r.data.completed !== true };
+    };
 
     for (const type of input.types) {
       if (truncated) break;
       const cols = COLUMNS[type];
-      sectionTitle(RECORD_TYPE_LABELS[type]);
 
       // Registros del tipo (ya acotados a maxRows por el llamador) y, si procede, agrupados por
       // equipo, plan o registro personalizado; cada corrección va en el grupo de su original.
@@ -576,15 +608,29 @@ export function createReportPdf(input: PdfInput, onError: (err: unknown) => void
       const ordered = [...groups.entries()].map(([key, rows]) => ({ key, rows, ...(key === '' ? { title: '', subtitle: '' } : groupTitle(type, rows)) }));
       ordered.sort((a, b) => a.title.localeCompare(b.title, 'es'));
 
+      /**
+       * Lo que hay que reservar para abrir un grupo: su título y subtítulo (que con nombres largos ocupan varias
+       * líneas), la cabecera de la tabla y la primera fila. Así ni el título del grupo, ni el de la sección, ni la
+       * cabecera quedan solos al pie de página (el alto real se mide, no se supone).
+       */
+      const openingHeight = (g: (typeof ordered)[number]) => {
+        const head = g.key !== '' ? heightOf(g.title, F.bold, 10) + heightOf(g.subtitle, F.regular, 8) + 4 : 0;
+        const first = g.rows[0]!;
+        const cells = formatRow(type, first, tz).map((c) => pdfText(c || '—'));
+        return head + table(cols, () => null).headerPlusFirstRow(cells, styleOf(type, first));
+      };
+      // El título de la sección va junto al primer grupo (no se queda solo al pie de página).
+      sectionTitle(RECORD_TYPE_LABELS[type], 12, 24 + (ordered[0] ? Math.min(openingHeight(ordered[0]), pageContentHeight() - 40) : 30));
+
       let count = 0;
       for (const g of ordered) {
         if (truncated) break;
+        ensure(Math.min(openingHeight(g), pageContentHeight() - 10));
         if (g.key !== '') {
-          ensure(70);
           doc.font(F.bold).fontSize(10).fillColor(COLOR.text).text(pdfText(g.title), left, doc.y, { width });
           doc.font(F.regular).fontSize(8).fillColor(COLOR.muted).text(pdfText(g.subtitle), left, doc.y, { width });
           doc.moveDown(0.2);
-        } else ensure(50);
+        }
         const t = table(cols, () => (g.key !== '' ? `${RECORD_TYPE_LABELS[type]} · ${g.title} (continuación)` : `${RECORD_TYPE_LABELS[type]} (continuación)`));
         // La primera cabecera va sin la línea de «continuación» (que sí llevan las de páginas siguientes).
         table(cols, () => null).drawHeader();
@@ -599,17 +645,7 @@ export function createReportPdf(input: PdfInput, onError: (err: unknown) => void
             if (doc.destroyed) return; // descarga cancelada: se deja de trabajar
           }
           const cells = formatRow(type, r, tz).map((c) => pdfText(c || '—'));
-          const isAmendment = r.amends_record_id != null || r.amended_by != null;
-          const partial = type === 'limpieza' && r.data.completed !== true;
-          // H-A3: un enfriamiento sin cerrar pasado su tiempo máximo se resalta como una alerta.
-          const unclosed =
-            type === 'enfriamiento' &&
-            r.data.phase === 'inicio' &&
-            r.amends_record_id == null &&
-            !r.closed_by &&
-            input.coolingMaxMinutes != null &&
-            genTime - r.effective_at.getTime() >= input.coolingMaxMinutes * 60_000;
-          t.drawRow(cells, { alert: r.alert || unclosed, amendment: isAmendment, partial });
+          t.drawRow(cells, styleOf(type, r));
           count += 1;
           totalRows += 1;
         }
@@ -619,7 +655,7 @@ export function createReportPdf(input: PdfInput, onError: (err: unknown) => void
       if (count === 0) {
         doc.font(F.regular).fontSize(9).fillColor(COLOR.muted).text('Sin registros en el periodo.', left, doc.y + 4, { width });
       } else {
-        doc.font(F.regular).fontSize(8).fillColor(COLOR.muted).text(`${count} registro(s).`, left, doc.y, { width });
+        doc.font(F.regular).fontSize(8).fillColor(COLOR.muted).text(`${pl(count, 'registro', 'registros')}.`, left, doc.y, { width });
       }
       doc.moveDown(1.2);
       if (truncated) {
@@ -633,32 +669,28 @@ export function createReportPdf(input: PdfInput, onError: (err: unknown) => void
 
     // --- Tareas sin registrar ----------------------------------------------------------------------
     if (sm) {
-      sectionTitle('Tareas sin registrar', 12, 130);
-      doc
-        .font(F.regular)
-        .fontSize(8)
-        .fillColor(COLOR.muted)
-        .text(
-          pdfText(
-            'Días y tareas exigibles según la configuración vigente ese día (equipos con controles diarios, planes de limpieza y registros personalizados con frecuencia) de los que no consta el registro, o consta incompleto. Una limpieza parcial no cuenta como hecha. El día de alta, reactivación o desactivación de un equipo, plan o registro no es exigible.',
-          ),
-          left,
-          doc.y,
-          { width },
-        );
+      const gapsIntro =
+        'Días y tareas exigibles según la configuración vigente ese día (equipos con controles diarios, planes de limpieza y registros personalizados con frecuencia) de los que no consta el registro, o consta incompleto. Una limpieza parcial no cuenta como hecha. El día de alta, reactivación o desactivación de un equipo, plan o registro no es exigible.';
+      const gapCols = [
+        { header: 'Día', weight: 1 },
+        { header: 'Tarea', weight: 2.6 },
+        { header: 'Qué falta', weight: 2.4 },
+      ];
+      // Título + explicación + cabecera + primera fila juntos (mismas reglas que las tablas de registros).
+      let gapsRoom = 24 + heightOf(gapsIntro, F.regular, 8) + 20;
+      const firstGap = sm.missingDays[0]?.items[0];
+      if (firstGap) {
+        const [task, what] = missingText(firstGap);
+        gapsRoom += table(gapCols, () => null).headerPlusFirstRow([pdfText(formatDateEs(sm.missingDays[0]!.date)), pdfText(task), pdfText(what)], { alert: false, amendment: false, partial: firstGap.partial === true });
+      } else gapsRoom += 24;
+      sectionTitle('Tareas sin registrar', 12, Math.min(gapsRoom, pageContentHeight() - 10));
+      doc.font(F.regular).fontSize(8).fillColor(COLOR.muted).text(pdfText(gapsIntro), left, doc.y, { width });
       doc.moveDown(0.3);
       if (sm.missingDays.length === 0) {
         doc.font(F.regular).fontSize(9).fillColor(COLOR.text).text('No falta ninguna tarea exigible en el periodo.', left, doc.y, { width });
       } else {
-        const cols = [
-          { header: 'Día', weight: 1 },
-          { header: 'Tarea', weight: 2.6 },
-          { header: 'Qué falta', weight: 2.4 },
-        ];
-        const t = table(cols, () => 'Tareas sin registrar (continuación)');
-        // Que la cabecera no quede sola al final de una página.
-        ensure(60);
-        table(cols, () => null).drawHeader();
+        const t = table(gapCols, () => 'Tareas sin registrar (continuación)');
+        table(gapCols, () => null).drawHeader();
         let n = 0;
         const totalItems = sm.missingDays.reduce((a, d) => a + d.items.length, 0);
         outer: for (const d of sm.missingDays) {
@@ -675,7 +707,7 @@ export function createReportPdf(input: PdfInput, onError: (err: unknown) => void
           }
         }
         if (totalItems > n) {
-          doc.font(F.bold).fontSize(9).fillColor(COLOR.alertText).text(pdfText(`Y ${totalItems - n} tarea(s) más sin registrar: consúltalas en Informes, en la aplicación, o acota el periodo.`), left, doc.y + 4, { width });
+          doc.font(F.bold).fontSize(9).fillColor(COLOR.alertText).text(pdfText(`${totalItems - n === 1 ? 'Y 1 tarea más sin registrar: consúltala' : `Y ${totalItems - n} tareas más sin registrar: consúltalas`} en Informes, en la aplicación, o acota el periodo.`), left, doc.y + 4, { width });
         }
       }
       doc.moveDown(1.2);

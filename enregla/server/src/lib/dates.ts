@@ -65,6 +65,27 @@ export function startOfMonth(date: string): string {
   return `${date.slice(0, 8)}01`;
 }
 
+/**
+ * Suma (o resta, con negativos) meses CIVILES a un instante, en UTC, sin desbordar a fin de mes:
+ * 31 de enero + 1 mes = 28 (o 29) de febrero, no el 3 de marzo, que es lo que da `setUTCMonth`.
+ * Conserva la hora del día.
+ */
+export function addMonths(instant: Date, months: number): Date {
+  const total = instant.getUTCMonth() + months;
+  const year = instant.getUTCFullYear() + Math.floor(total / 12);
+  const month = ((total % 12) + 12) % 12;
+  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  return new Date(
+    Date.UTC(year, month, Math.min(instant.getUTCDate(), lastDay), instant.getUTCHours(), instant.getUTCMinutes(), instant.getUTCSeconds(), instant.getUTCMilliseconds()),
+  );
+}
+
+/** Frase del aviso «cada N meses» de un registro personalizado (singular y plural correctos). */
+export function monthsOverdueText(name: string, months: number, hasLast: boolean): string {
+  const span = `${months} ${months === 1 ? 'mes' : 'meses'}`;
+  return hasLast ? `${name}: han pasado más de ${span} desde el último registro` : `${name}: no consta ningún registro desde hace más de ${span}`;
+}
+
 export function* eachDay(from: string, to: string): Generator<string> {
   for (let d = from; d <= to; d = addDays(d, 1)) yield d;
 }

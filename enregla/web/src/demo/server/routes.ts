@@ -1142,7 +1142,7 @@ route('GET', '/api/public/menu/:slug', (db, req) => {
     .sort((a, b) => S.compareMenuCategories(a.category, b.category) || a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
   const updatedAt = dishes.reduce<number | null>((acc, d) => (acc == null || d.updatedAt > acc ? d.updatedAt : acc), null);
   const body: PublicMenu = {
-    organization: { name: org.name },
+    organization: { name: org.name, timezone: org.timezone },
     allergens: S.ALLERGENS.map((id) => ({ id, label: S.ALLERGEN_LABELS[id], name: S.ALLERGEN_NAMES[id] })),
     statuses: S.ALLERGEN_STATUS_LABELS,
     dishes: dishes.map((d) => ({ name: d.name, category: d.category, description: d.description, allergens: d.allergens })),

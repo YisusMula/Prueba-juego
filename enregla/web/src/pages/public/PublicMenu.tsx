@@ -96,6 +96,12 @@ export function PublicMenuPage() {
               <h2 id="filtro" className="text-lg font-bold">
                 Soy alérgico/a a…
               </h2>
+              {/* Resumen fijo: la fila de alérgenos se desplaza en horizontal y los elegidos pueden quedar fuera de la vista. */}
+              {selected.size > 0 ? (
+                <p className="mt-1 font-semibold [overflow-wrap:anywhere]" data-testid="filter-summary">
+                  Evitando: {ALLERGENS.filter((a) => selected.has(a)).map((a) => ALLERGEN_NAMES[a]).join(', ')}
+                </p>
+              ) : null}
               <div className="mt-3 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:thin]" role="group" aria-label="Alérgenos a evitar">
                 {ALLERGENS.map((a) => {
                   const on = selected.has(a);
@@ -158,11 +164,11 @@ export function PublicMenuPage() {
                               key={d.name}
                               className={cn(
                                 'rounded-2xl border bg-surface p-4 shadow-card',
-                                unsafe ? 'border-bad/40 opacity-75' : 'border-line',
+                                unsafe ? 'border-2 border-bad/50' : 'border-line',
                               )}
                             >
-                              <div className="flex items-start justify-between gap-3">
-                                <h3 className="min-w-0 text-lg font-bold break-words hyphens-auto">{d.name}</h3>
+                              <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5">
+                                <h3 className="min-w-0 flex-[1_1_9rem] text-lg font-bold [overflow-wrap:anywhere]">{d.name}</h3>
                                 {selected.size > 0 && unsafe ? (
                                   <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-bad-soft px-2.5 py-0.5 text-sm font-bold text-bad">
                                     <Icon name="x" size={14} strokeWidth={3} /> No apto
@@ -226,7 +232,7 @@ export function PublicMenuPage() {
                 <Icon name="info" size={18} className="mt-0.5 shrink-0" />
                 <span>{state.menu.notice}</span>
               </p>
-              {state.menu.updatedAt ? <p className="mt-2 text-ink-muted">Actualizado el {formatDateTime(state.menu.updatedAt)}.</p> : null}
+              {state.menu.updatedAt ? <p className="mt-2 text-ink-muted">Actualizado el {formatDateTime(state.menu.updatedAt, state.menu.organization.timezone)}.</p> : null}
               <details className="mt-3">
                 <summary className="min-h-10 cursor-pointer font-semibold">Leyenda de los 14 alérgenos</summary>
                 <ul className="mt-2 grid gap-2 sm:grid-cols-2">

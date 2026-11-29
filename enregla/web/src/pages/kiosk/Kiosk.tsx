@@ -30,7 +30,7 @@ import { KIOSK_SCOPE, clearSnapshots, useOfflineDataTime, useShownDataTime, with
 import { QueueFullError, getQueue, isNetworkFailure, kioskOwner, wipeKioskPins, type QueueItem, type Sender } from '@/lib/offlineQueue';
 import { NOT_PERSISTENT_TEXT, PendingIndicator, PendingList, applyQueueToToday, canDiscardQueued, coolingsWithQueue, pendingOf, pendingToday, queueSummary, syncResultMessage, useBeforeUnloadWhilePending, useQueueItems, useQueueSync, withQueuedCoolings } from '@/features/offline/OfflineQueue';
 import { remeasureDue, useNow } from '@/hooks/useNow';
-import { formatCompliance, formatRange, formatTemp, formatTime, isOutOfRange, periodDueText, plural, quedan, startedAtText } from '@/lib/format';
+import { dailyProgress, formatCompliance, formatRange, formatTemp, formatTime, isOutOfRange, periodDueText, plural, quedan, startedAtText } from '@/lib/format';
 import { storage } from '@/lib/storage';
 import { platform } from '@/lib/platform';
 import { cn } from '@/lib/cn';
@@ -531,7 +531,7 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
               <span className="block truncate text-xl leading-tight font-extrabold" title={ctx?.organization.name}>
                 {ctx?.organization.name ?? 'Modo cocina'}
               </span>
-              <span className="block text-sm text-ink-muted tabular">
+              <span className="block text-lg leading-snug text-ink-muted tabular" data-testid="kiosk-clock">
                 {now.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', timeZone: ctx?.organization.timezone })} · {ctx?.device.name ?? ''}
               </span>
             </span>
@@ -876,6 +876,18 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
   );
 }
 
+/**
+ * Pie fijo con la acción principal («Entrar», «Guardar con esta acción»): en una tablet en horizontal
+ * (1024×768) queda siempre a la vista, sin desplazar, aunque el contenido de arriba sea más alto.
+ */
+function StickyAction({ children }: { children: ReactNode }) {
+  return (
+    <div className="sticky bottom-0 z-10 -mx-4 mt-4 border-t border-line bg-paper/95 px-4 pt-3 pb-3 backdrop-blur sm:-mx-6 sm:px-6" data-testid="kiosk-sticky-action">
+      {children}
+    </div>
+  );
+}
+
 function BackButton({ onClick, label = 'Volver' }: { onClick: () => void; label?: string }) {
   return (
     <button type="button" onClick={onClick} className="mb-4 inline-flex min-h-16 items-center gap-2 rounded-2xl px-3 text-xl font-bold hover:bg-surface-2">
@@ -977,7 +989,7 @@ function KioskHome({
           <ul className="mt-2 space-y-1 text-lg">
             {shownAlerts.map((a) => (
               <li key={`${a.kind}-${a.recordId}`}>
-                •{' '}
+                <span aria-hidden="true">•</span>{' '}
                 {a.kind === 'firma_no_verificada'
                   ? // I3: en la tablet, a quién avisar (la corrección la hace un encargado desde la web).
                     `${a.count === 1 || !a.count ? '1 registro llegó' : `${a.count} registros llegaron`} sin firma porque el PIN no se pudo comprobar: avisa a un encargado.`
@@ -1039,7 +1051,7 @@ function KioskHome({
                   type="temperatura"
                   title={remeasureDue(t, nowMs) ? `Ya toca volver a medir: ${t.name}` : t.remeasure ? `Volver a medir: ${t.name}` : t.name}
                   due={remeasureDue(t, nowMs)}
-                  subtitle={`${t.done} de ${t.required}${inQueue.equipment(t.equipmentId) > 0 ? ` (${inQueue.equipment(t.equipmentId)} sin enviar)` : ''} · ${formatRange(t.minTemp, t.maxTemp)}`}
+                  subtitle={`${dailyProgress(t.done, t.required, 'controles')}${inQueue.equipment(t.equipmentId) > 0 ? ` (${inQueue.equipment(t.equipmentId)} sin enviar)` : ''} · ${formatRange(t.minTemp, t.maxTemp)}`}
                   extra={
                     t.lastReading
                       ? `Última: ${formatTemp(t.lastReading.value)} (${formatTime(t.lastReading.at, tz)})${t.remeasure ? `, fuera de rango${t.remeasureFrom ? `. Vuelve a medir desde las ${formatTime(t.remeasureFrom, tz)}` : ''}` : ''}`
@@ -1067,7 +1079,7 @@ function KioskHome({
                   onClick={() => onStart({ kind: 'form', type: 'personalizado', preset: { templateId: c.templateId } })}
                   type="personalizado"
                   title={c.name}
-                  subtitle={`${c.required > 1 ? `${c.done} de ${c.required} hoy` : c.frequency === 'daily' || c.frequency === 'on_demand' ? 'Pendiente' : periodDueText(c.frequency, c.dueDate, today.date)}${inQueue.template(c.templateId) > 0 ? ' · hay un registro sin enviar' : ''}`}
+                  subtitle={`${c.required > 1 ? dailyProgress(c.done, c.required, 'veces', ' hoy') : c.frequency === 'daily' || c.frequency === 'on_demand' ? 'Pendiente' : periodDueText(c.frequency, c.dueDate, today.date)}${inQueue.template(c.templateId) > 0 ? ' · hay un registro sin enviar' : ''}`}
                 />
               </li>
             ))}
@@ -1218,8 +1230,8 @@ function BigTile({
           </span>
         ) : null}
         <span className="block text-xl font-extrabold [overflow-wrap:anywhere]">{title}</span>
-        <span className="block text-ink-muted">{subtitle}</span>
-        {extra ? <span className={cn('block text-sm', alert ? 'font-semibold text-bad' : 'text-ink-muted')}>{extra}</span> : null}
+        <span className="block text-lg text-ink-muted">{subtitle}</span>
+        {extra ? <span className={cn('block text-lg', alert ? 'font-semibold text-bad' : 'text-ink-muted')} data-testid="kiosk-tile-extra">{extra}</span> : null}
       </span>
       <Icon name="chevronRight" size={30} className="shrink-0 text-ink-muted" />
     </button>
@@ -1381,9 +1393,11 @@ function PinScreen({
         mode="pin"
         maxLength={6}
       />
-      <Button size="xl" block className="mt-4" disabled={pin.length < 4} loading={busy} onClick={() => onDone(pin)} icon="check">
-        {submitLabel}
-      </Button>
+      <StickyAction>
+        <Button size="xl" block disabled={pin.length < 4} loading={busy} onClick={() => onDone(pin)} icon="check">
+          {submitLabel}
+        </Button>
+      </StickyAction>
     </section>
   );
 }
@@ -1401,14 +1415,14 @@ function PickEquipment({ ctx, today, queued, onPick, onBack }: { ctx: KioskConte
       <ul className="grid gap-3 sm:grid-cols-2">
         {list.map((e) => {
           const t = today?.temperatures.find((x) => x.equipmentId === e.id);
-          const state = !t ? null : t.remeasure ? 'Volver a medir' : t.status === 'done' ? (t.withAlert ? 'Hecho con alerta' : 'Hecho') : `${t.done} de ${t.required}`;
+          const state = !t ? null : t.remeasure ? 'Volver a medir' : t.status === 'done' ? (t.withAlert ? 'Hecho con alerta' : 'Hecho') : dailyProgress(t.done, t.required, 'controles');
           return (
             <li key={e.id}>
               <button type="button" onClick={() => onPick(e.id)} className="flex min-h-24 w-full items-center gap-4 rounded-3xl border-2 border-line bg-surface p-4 text-left shadow-card active:scale-[0.98]">
                 <Icon name="thermometer" size={32} className="shrink-0 text-brand" />
                 <span className="min-w-0 flex-1">
                   <span className="block text-xl font-bold [overflow-wrap:anywhere]">{e.name}</span>
-                  <span className="block text-ink-muted">
+                  <span className="block text-lg text-ink-muted">
                     {formatRange(e.minTemp, e.maxTemp)}
                     {t?.lastReading ? ` · última ${formatTemp(t.lastReading.value)} (${formatTime(t.lastReading.at, tz)})` : ''}
                   </span>
@@ -1477,7 +1491,7 @@ function TempScreen({
 
   if (step === 'action') {
     return (
-      <section aria-labelledby="kact" className="mx-auto max-w-3xl">
+      <section aria-labelledby="kact" className="mx-auto max-w-3xl lg:max-w-5xl">
         <BackButton onClick={() => setStep('value')} label="Cambiar temperatura" />
         <div className="rounded-3xl border-2 border-bad bg-bad-soft p-5" role="alert">
           <p className="flex items-center gap-2 text-xl font-bold text-bad">
@@ -1491,14 +1505,14 @@ function TempScreen({
           ¿Qué has hecho?
         </h1>
         <p className="mb-3 text-lg text-ink-muted">Puedes marcar varias.</p>
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {TEMP_ACTIONS.map((a) => (
             <button
               key={a}
               type="button"
               aria-pressed={actions.includes(a)}
               onClick={() => toggle(a)}
-              className={cn('flex min-h-18 items-center gap-3 rounded-2xl border-2 px-5 text-left text-lg font-bold', actions.includes(a) ? 'border-ink bg-ink text-paper' : 'border-line-strong bg-surface')}
+              className={cn('flex min-h-16 items-center gap-3 rounded-2xl border-2 px-5 text-left text-lg font-bold', actions.includes(a) ? 'border-ink bg-ink text-paper' : 'border-line-strong bg-surface')}
             >
               {actions.includes(a) ? <Icon name="check" size={24} strokeWidth={3} /> : null}
               {a}
@@ -1520,18 +1534,19 @@ function TempScreen({
             {err}
           </Callout>
         ) : null}
-        <Button
-          size="xl"
-          block
-          variant="danger"
-          className="mt-5"
-          disabled={!action || disabled}
-          loading={saving}
-          icon="check"
-          onClick={() => num != null && onSubmit({ equipmentId: eq.id, value: num, correctiveAction: action })}
-        >
-          {submitLabel ? `${submitLabel} con esta acción` : 'Guardar con esta acción'}
-        </Button>
+        <StickyAction>
+          <Button
+            size="xl"
+            block
+            variant="danger"
+            disabled={!action || disabled}
+            loading={saving}
+            icon="check"
+            onClick={() => num != null && onSubmit({ equipmentId: eq.id, value: num, correctiveAction: action })}
+          >
+            {submitLabel ? `${submitLabel} con esta acción` : 'Guardar con esta acción'}
+          </Button>
+        </StickyAction>
       </section>
     );
   }
