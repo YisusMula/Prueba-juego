@@ -57,6 +57,8 @@ export async function closeTestApp(ctx: TestCtx): Promise<void> {
 }
 
 const TABLES = [
+  'lifecycle_emails',
+  'alert_marks',
   'responsible_verifications',
   'custom_template_config_history',
   'job_runs',

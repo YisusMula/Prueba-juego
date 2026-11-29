@@ -97,6 +97,10 @@ export async function applyAppRolePrivileges(pool: pg.Pool, role: string, opts: 
       await q('REVOKE INSERT, UPDATE, DELETE ON custom_template_config_history FROM %ROLE%');
       await q('REVOKE UPDATE, DELETE ON responsible_verifications FROM %ROLE%');
     }
+    // Bloque C (0016): marcas de «ya avisado» (emails de seguimiento y alertas): solo leer y añadir.
+    for (const t of ['lifecycle_emails', 'alert_marks']) {
+      if ((await client.query('SELECT to_regclass($1) AS t', [`public.${t}`])).rows[0].t) await q(`REVOKE UPDATE, DELETE ON ${t} FROM %ROLE%`);
+    }
     // Auditoría: solo añadir (la hora la pone la base de datos; los eventos db.* son del propietario) y leer.
     await q('REVOKE UPDATE, DELETE ON audit_events FROM %ROLE%');
     // Historial de configuración: lo escriben triggers del propietario; la app solo lo lee.

@@ -97,11 +97,11 @@ export function OnboardingPage() {
           ) : !orgId ? null : effectiveStep === 1 ? (
             <StepShell
               title="Revisa tus equipos"
-              intro="Hemos cargado una plantilla orientativa según tu tipo de negocio. Cambia nombres y límites para que coincidan con tu cocina y tu plan de autocontrol."
+              intro={`Hemos cargado una plantilla orientativa para ${orgQ.data ? (BUSINESS_TYPE_LABELS[orgQ.data.businessType as BusinessType] ?? 'tu negocio').toLowerCase() : 'tu negocio'}, con los nombres que se usan en ese tipo de local. Quita lo que no tengas y cambia nombres y límites para que coincidan con tu cocina y tu plan de autocontrol.`}
               onBack={() => go(0)}
               onNext={() => go(2)}
             >
-              <EquipmentManager orgId={orgId} readOnly={ro} />
+              <EquipmentManager orgId={orgId} readOnly={ro} removable />
             </StepShell>
           ) : effectiveStep === 2 ? (
             <StepShell title="Revisa la limpieza" intro="Planes diarios, semanales y mensuales con sus zonas. Ajústalos a lo que de verdad hacéis." onBack={() => go(1)} onNext={() => go(3)}>

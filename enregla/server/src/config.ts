@@ -1,4 +1,4 @@
-import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto';
 import { isIP } from 'node:net';
 import { z } from 'zod';
 
@@ -78,6 +78,14 @@ const envSchema = z.object({
   KIOSK_PIN_PRIVATE_KEY: z.string().optional(),
   /** Clave anterior (rotación): se sigue aceptando para descifrar lo que quedó en las colas. */
   KIOSK_PIN_PRIVATE_KEY_PREVIOUS: z.string().optional(),
+  /**
+   * Bloque C: clave con la que se firman los enlaces de baja de los emails no esenciales (mínimo 32
+   * caracteres). Opcional: si falta, se deriva de KIOSK_PIN_PRIVATE_KEY (en desarrollo y pruebas, una
+   * por proceso). Cambiarla invalida los enlaces de baja ya enviados.
+   */
+  EMAIL_LINK_SECRET: z.string().min(32).optional(),
+  /** Carpeta con la demo compilada (web/dist-demo); se sirve bajo /demo/ si existe. */
+  DEMO_DIST_DIR: z.string().optional(),
 });
 
 export interface RateLimitRule {
@@ -99,6 +107,7 @@ export interface KioskPinKeys {
   publicSpkiB64: string;
 }
 
+let devEmailKey: Buffer | null = null;
 let devPinKey: string | null = null;
 /** Desarrollo y pruebas: una clave por proceso (la de producción va en KIOSK_PIN_PRIVATE_KEY). */
 function devKioskPinKey(): string {
@@ -121,6 +130,9 @@ function parsePinKey(pem: string, name: string, problems: string[]): KeyObject |
 }
 
 export interface Config {
+  /** Clave HMAC de los enlaces de baja de emails (bloque C). */
+  emailLinkKey: Buffer;
+  demoDistDir?: string;
   env: 'development' | 'production' | 'test';
   /** 2C (H5): claves para el PIN cifrado de la cola de la tablet. */
   kioskPinKeys: KioskPinKeys;
@@ -353,10 +365,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     publicSpkiB64: (createPublicKey(pinCurrent!).export({ type: 'spki', format: 'der' }) as Buffer).toString('base64'),
   };
 
+  const emailLinkKey = e.EMAIL_LINK_SECRET
+    ? createHash('sha256').update(`enregla-email-link-v1:${e.EMAIL_LINK_SECRET}`).digest()
+    : e.KIOSK_PIN_PRIVATE_KEY
+      ? createHash('sha256').update(`enregla-email-link-v1:${e.KIOSK_PIN_PRIVATE_KEY}`).digest()
+      : (devEmailKey ??= randomBytes(32));
+
   const cookieSecure = e.COOKIE_SECURE ?? isProduction;
   const allowedOrigins = Array.from(new Set([appOrigin, ...e.DEV_ORIGINS.map((o) => new URL(o).origin)]));
 
   const config: Config = {
+    emailLinkKey,
+    demoDistDir: e.DEMO_DIST_DIR,
     kioskPinKeys,
     env: e.NODE_ENV,
     isProduction,

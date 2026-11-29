@@ -739,6 +739,7 @@ export const AUDIT_EVENT_LABELS: Record<string, string> = {
   // Cuenta (no aparecen en la auditoría del local)
   'auth.register': 'Cuenta creada',
   'auth.email_verified': 'Email confirmado',
+  'account.email_preferences': 'Preferencias de emails cambiadas',
   'auth.login': 'Inicio de sesión',
   'auth.login_failed': 'Intento de entrada fallido',
   'auth.logout': 'Cierre de sesión',

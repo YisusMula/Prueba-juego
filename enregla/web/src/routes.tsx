@@ -56,6 +56,7 @@ export const routes: RouteObject[] = [
       { path: '/registro', element: page(authPages, 'RegisterPage') },
       { path: '/revisa-tu-correo', element: page(authPages, 'CheckEmailPage') },
       { path: '/verificar-email', element: page(authPages, 'VerifyEmailPage') },
+      { path: '/baja', element: page(authPages, 'UnsubscribePage') },
       { path: '/recuperar-contrasena', element: page(authPages, 'ForgotPasswordPage') },
       { path: '/restablecer-contrasena', element: page(authPages, 'ResetPasswordPage') },
       { path: '/confirmar-email', element: page(authPages, 'ConfirmEmailChangePage') },

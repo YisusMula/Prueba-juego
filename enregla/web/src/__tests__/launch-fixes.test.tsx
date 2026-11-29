@@ -251,6 +251,9 @@ describe('datos legales del build', () => {
     VITE_LEGAL_CONTACT_EMAIL: 'legal@example.com',
     VITE_LEGAL_HOSTING_PROVIDER: 'Proveedor',
     VITE_LEGAL_LAST_UPDATED: '10 de noviembre de 2026',
+    VITE_OWNER_NAME: 'Marta Ejemplo',
+    VITE_OWNER_CITY: 'Valencia',
+    VITE_SUPPORT_EMAIL: 'soporte@example.com',
   };
   it('falla con la lista de lo que falta, salvo VITE_ALLOW_PLACEHOLDER_LEGAL=true', () => {
     expect(checkLegalEnv(full)).toBeNull();
@@ -258,7 +261,19 @@ describe('datos legales del build', () => {
     expect(err).toMatch(/VITE_LEGAL_TAX_ID/);
     expect(err).toMatch(/VITE_LEGAL_ADDRESS/);
     expect(err).not.toMatch(/VITE_LEGAL_OWNER_NAME/);
-    expect(missingLegalEnv({})).toHaveLength(6);
+    expect(missingLegalEnv({})).toHaveLength(9);
     expect(checkLegalEnv({ VITE_ALLOW_PLACEHOLDER_LEGAL: 'true' })).toBeNull();
+  });
+  it('2F: «Quién está detrás» y el email de soporte son obligatorios como los datos legales', () => {
+    const err = checkLegalEnv({ ...full, VITE_OWNER_NAME: '', VITE_OWNER_CITY: undefined, VITE_SUPPORT_EMAIL: ' ' });
+    expect(err).toMatch(/VITE_OWNER_NAME/);
+    expect(err).toMatch(/VITE_OWNER_CITY/);
+    expect(err).toMatch(/VITE_SUPPORT_EMAIL/);
+    expect(checkLegalEnv({ ...full, VITE_ALLOW_PLACEHOLDER_LEGAL: 'true', VITE_OWNER_NAME: '' })).toBeNull();
+  });
+  it('2F: la foto opcional debe ser una ruta del mismo origen (la CSP no admite imágenes externas)', () => {
+    expect(checkLegalEnv({ ...full, VITE_OWNER_PHOTO_URL: '/fundador.jpg' })).toBeNull();
+    expect(checkLegalEnv({ ...full, VITE_OWNER_PHOTO_URL: 'https://cdn.example.com/yo.jpg' })).toMatch(/mismo origen/);
+    expect(checkLegalEnv({ ...full, VITE_OWNER_PHOTO_URL: '//cdn.example.com/yo.jpg' })).toMatch(/mismo origen/);
   });
 });

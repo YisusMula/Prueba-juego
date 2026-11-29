@@ -38,11 +38,30 @@ function useInvalidate(orgId: string) {
 }
 
 // ---------------------------------------------------------------------------
-export function EquipmentManager({ orgId, readOnly }: ManagerProps) {
+/**
+ * `removable` (alta guiada, 2D.3): cada equipo tiene «Quitar» para dejar fuera los que el local no tiene antes de
+ * terminar. Un equipo no se borra (sus registros lo referencian): se desactiva y se puede volver a poner.
+ */
+export function EquipmentManager({ orgId, readOnly, removable = false }: ManagerProps & { removable?: boolean }) {
   const q = useEquipment(orgId);
   const [editing, setEditing] = useState<Equipment | null | undefined>(undefined);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [toggleError, setToggleError] = useState<string | null>(null);
   const invalidate = useInvalidate(orgId);
   const toast = useToast();
+  const setActive = async (e: Equipment, active: boolean) => {
+    setBusyId(e.id);
+    setToggleError(null);
+    try {
+      await api.patch(`/api/orgs/${orgId}/equipment/${e.id}`, { name: e.name, type: e.type, minTemp: e.minTemp, maxTemp: e.maxTemp, checksPerDay: e.checksPerDay, active });
+      await invalidate('equipment', 'today');
+      toast.show(active ? `«${e.name}» vuelve a estar en la lista` : `«${e.name}» quitado`);
+    } catch (err) {
+      setToggleError(errorMessage(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
   return (
     <div>
       {q.isPending ? (
@@ -63,17 +82,36 @@ export function EquipmentManager({ orgId, readOnly }: ManagerProps) {
                 title={e.name}
                 muted={!e.active}
                 meta={`${EQUIPMENT_TYPE_LABELS[e.type]} · ${formatRange(e.minTemp, e.maxTemp)} · ${e.checksPerDay === 0 ? 'sin controles diarios' : plural(e.checksPerDay, 'control al día', 'controles al día')}`}
-                badges={!e.active ? <Badge>Desactivado</Badge> : null}
+                badges={!e.active ? <Badge>{removable ? 'Quitado' : 'Desactivado'}</Badge> : null}
                 actions={
                   readOnly ? null : (
-                    <Button variant="secondary" size="md" icon="pencil" onClick={() => setEditing(e)} aria-label={`Editar ${e.name}`}>
-                      Editar
-                    </Button>
+                    <>
+                      {removable ? (
+                        <Button
+                          variant="secondary"
+                          size="md"
+                          icon={e.active ? 'trash' : 'refresh'}
+                          loading={busyId === e.id}
+                          onClick={() => void setActive(e, !e.active)}
+                          aria-label={e.active ? `Quitar ${e.name}` : `Volver a poner ${e.name}`}
+                        >
+                          {e.active ? 'Quitar' : 'Volver a poner'}
+                        </Button>
+                      ) : null}
+                      <Button variant="secondary" size="md" icon="pencil" onClick={() => setEditing(e)} aria-label={`Editar ${e.name}`}>
+                        Editar
+                      </Button>
+                    </>
                   )
                 }
               />
             ))}
           </ul>
+          {toggleError ? (
+            <Callout tone="bad" className="mt-3" live="assertive">
+              {toggleError}
+            </Callout>
+          ) : null}
           {readOnly ? null : (
             <Button className="mt-4" icon="plus" variant="quiet" onClick={() => setEditing(null)}>
               Añadir equipo

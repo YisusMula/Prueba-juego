@@ -388,6 +388,15 @@ route('PATCH', '/api/account', (db, req) => {
   user.name = parse(S.updateAccountBody, req.body).name;
   return ok({ user: userView(user) });
 });
+// 2E: preferencias de emails no esenciales (en la demo no se envía ningún email; solo se guardan).
+const mailPrefs = (u: DUser) => (u.mailPrefs ??= { trial: true, alerts: true, summary: true, reminders: true });
+route('GET', '/api/account/email-preferences', (db) => ok({ preferences: { ...mailPrefs(sessionUser(db)) } }));
+route('PATCH', '/api/account/email-preferences', (db, req) => {
+  const user = sessionUser(db);
+  const body = parse(z.object({ trial: z.boolean(), alerts: z.boolean(), summary: z.boolean(), reminders: z.boolean() }).partial().strict(), req.body);
+  Object.assign(mailPrefs(user), body);
+  return ok({ preferences: { ...mailPrefs(user) } });
+});
 route('POST', '/api/account/password', (db, req) => {
   const user = sessionUser(db);
   const b = parse(S.changePasswordBody, req.body);
@@ -632,6 +641,26 @@ route('PATCH', `${ORG}/custom-templates/:templateId`, (db, req) => {
   }
   audit(db, c.org.id, 'custom_template.updated', c.user.id, { templateId: id, fields: Object.keys(b) });
   return ok({ template: customTemplateView(t) });
+});
+
+// --- Primeros pasos (2D.2) -----------------------------------------------------------------
+route('GET', `${ORG}/first-steps`, (db, req) => {
+  const c = orgCtx(db, req);
+  const m = db.memberships.find((x) => x.orgId === c.org.id && x.userId === c.user.id);
+  const steps = [
+    { key: 'temperature', done: db.records.some((r) => r.orgId === c.org.id && r.type === 'temperatura'), optional: false },
+    { key: 'tablet', done: db.devices.some((d) => d.orgId === c.org.id && !d.revokedAt), optional: true },
+    { key: 'allergens', done: db.dishes.some((d) => d.orgId === c.org.id && d.allergensReviewed), optional: false },
+    { key: 'pdf', done: db.audit.some((a) => a.orgId === c.org.id && a.event === 'report.generated' && a.metadata.format === 'pdf'), optional: false },
+  ];
+  return ok({ steps, hidden: !!m?.firstStepsHidden, completed: steps.every((s) => s.done || s.optional) });
+});
+route('PATCH', `${ORG}/first-steps`, (db, req) => {
+  const c = orgCtx(db, req);
+  const { hidden } = parse(z.object({ hidden: z.boolean() }).strict(), req.body);
+  const m = db.memberships.find((x) => x.orgId === c.org.id && x.userId === c.user.id);
+  if (m) m.firstStepsHidden = hidden;
+  return ok({ hidden });
 });
 
 // --- Verificación del responsable (fase 2) -------------------------------------------------

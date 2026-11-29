@@ -9,7 +9,8 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 /** Rutas mutantes exentas de CSRF por diseño: no usan la cookie de sesión. */
 export function isCsrfExempt(url: string): boolean {
   const path = url.split('?')[0]!;
-  return path === '/api/billing/webhook' || path.startsWith('/api/kiosk/');
+  // /api/email/*: baja de un clic desde el cliente de correo (RFC 8058): sin cookie ni cabecera CSRF; el token firmado es la credencial.
+  return path === '/api/billing/webhook' || path.startsWith('/api/kiosk/') || path === '/api/email/unsubscribe' || path === '/api/email/resubscribe';
 }
 
 export const CSRF_HEADER = 'x-requested-with';

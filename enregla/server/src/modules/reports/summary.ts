@@ -4,6 +4,12 @@ import type { Organization, VerificationSnapshot } from '../../db/types.js';
 import { computeCompliance } from '../tasks/service.js';
 import { CLOCK_SKEW_WARN_SECONDS } from '../../schemas/index.js';
 
+/** El registro `r` de una alerta tiene acción correctora (o motivo de rechazo / acción de plagas). */
+export const HAS_CORRECTIVE_ACTION = sql`(
+        coalesce(btrim(r.data->>'correctiveAction'), '') <> ''
+        OR (r.type = 'recepcion' AND r.data->>'accepted' = 'false' AND coalesce(btrim(r.data->>'rejectionReason'), '') <> '')
+        OR (r.type = 'plagas' AND coalesce(btrim(r.data->>'action'), '') <> ''))`;
+
 /**
  * Alertas vigentes del periodo (sobre TODOS los tipos) y cuántas tienen acción correctora, e
  * incidencias del periodo que siguen abiertas. Un registro sustituido por una corrección no cuenta
@@ -14,10 +20,7 @@ export async function periodAlertSummary(db: DB, org: Organization, from: string
   const r = await sql<{ alerts: number; with_action: number; open_incidents: number }>`
     SELECT
       count(*) FILTER (WHERE r.alert AND r.type <> 'incidencia')::int AS alerts,
-      count(*) FILTER (WHERE r.alert AND r.type <> 'incidencia' AND (
-        coalesce(btrim(r.data->>'correctiveAction'), '') <> ''
-        OR (r.type = 'recepcion' AND r.data->>'accepted' = 'false' AND coalesce(btrim(r.data->>'rejectionReason'), '') <> '')
-        OR (r.type = 'plagas' AND coalesce(btrim(r.data->>'action'), '') <> '')))::int AS with_action,
+      count(*) FILTER (WHERE r.alert AND r.type <> 'incidencia' AND ${HAS_CORRECTIVE_ACTION})::int AS with_action,
       count(*) FILTER (WHERE r.type = 'incidencia' AND (r.data->>'closed')::boolean IS NOT TRUE)::int AS open_incidents
     FROM records r
     WHERE r.organization_id = ${org.id}

@@ -9,6 +9,7 @@ import { IDEMPOTENCY_RETENTION_DAYS } from '../records/idempotency.js';
 import { isWritable } from '../billing/status.js';
 import { stopOrgBilling } from '../billing/teardown.js';
 import { computeToday, pendingLabels } from '../tasks/service.js';
+import { runAlertEmails, runFollowupEmails } from '../notifications/followup.js';
 
 const REMINDER_LOCK_KEY = 72_017_002;
 const TRIAL_NOTICE_LOCK_KEY = 72_017_004;
@@ -68,16 +69,18 @@ export async function runReminderTick(deps: AppDeps, now = deps.now()): Promise<
       const recipients = await trx
         .selectFrom('memberships as m')
         .innerJoin('users as u', 'u.id', 'm.user_id')
-        .select(['u.email', 'm.daily_reminder', 'm.weekly_review_reminder'])
+        .select(['u.id as user_id', 'u.email', 'm.daily_reminder', 'm.weekly_review_reminder'])
         .where('m.organization_id', '=', org.id)
         .where((eb) => eb.or([eb('m.daily_reminder', '=', true), eb('m.weekly_review_reminder', '=', true)]))
         .where('u.email_verified_at', 'is not', null)
+        // Bloque C: la baja de «recordatorios» (Ajustes o enlace del email) vale para todos los locales.
+        .where('u.mail_reminders', '=', true)
         .execute();
       for (const r of recipients) {
         const mine = r.daily_reminder ? pending : [];
         const myReview = r.weekly_review_reminder ? review : null;
         if (mine.length === 0 && !myReview) continue;
-        queued.push(await enqueueEmail(trx, emails.dailyReminder(mailCtx(deps), r.email, org.name, mine, myReview, org.id)));
+        queued.push(await enqueueEmail(trx, emails.dailyReminder(mailCtx(deps), r.email, org.name, mine, myReview, org.id, r.user_id)));
       }
     }
     return { ran: true, organizationsChecked: orgs.length };
@@ -134,15 +137,17 @@ export async function runTrialNotices(deps: AppDeps, now = deps.now()): Promise<
       const owners = await trx
         .selectFrom('memberships as m')
         .innerJoin('users as u', 'u.id', 'm.user_id')
-        .select(['u.email'])
+        .select(['u.id as user_id', 'u.email'])
         .where('m.organization_id', '=', org.id)
         .where('m.role', '=', 'owner')
         .where('u.email_verified_at', 'is not', null)
+        // Bloque C: el aviso de fin de prueba (el «día 11» del ciclo) respeta la baja del ciclo de la prueba.
+        .where('u.mail_trial', '=', true)
         .execute();
       for (const o of owners) {
         const msg = isEndDay
-          ? emails.trialEndsToday(mailCtx(deps), o.email, org.name, org.id, org.trial_ends_at.getTime() <= now.getTime())
-          : emails.trialEndingSoon(mailCtx(deps), o.email, org.name, org.id, formatDateEs(endDay), Math.max(1, diffDays(today, endDay)));
+          ? emails.trialEndsToday(mailCtx(deps), o.email, org.name, org.id, org.trial_ends_at.getTime() <= now.getTime(), o.user_id)
+          : emails.trialEndingSoon(mailCtx(deps), o.email, org.name, org.id, formatDateEs(endDay), Math.max(1, diffDays(today, endDay)), o.user_id);
         queued.push(await enqueueEmail(trx, msg));
       }
       await trx
@@ -312,6 +317,10 @@ export function startScheduler(deps: AppDeps, log: FastifyBaseLogger): () => voi
       if (r.emailsQueued > 0) log.info({ emailsQueued: r.emailsQueued, emailsSent: r.emailsSent }, 'Recordatorios diarios encolados');
       const t = await runTrialNotices(deps);
       if (t.emailsQueued > 0) log.info(t, 'Avisos de fin de prueba encolados');
+      const f = await runFollowupEmails(deps);
+      if (f.emailsQueued > 0) log.info({ emailsQueued: f.emailsQueued }, 'Emails de seguimiento encolados');
+      const al = await runAlertEmails(deps);
+      if (al.emailsQueued > 0) log.info({ organizations: al.organizations, emailsQueued: al.emailsQueued }, 'Alertas por email encoladas');
       if (ticks++ % 60 === 0) await runCleanup(deps);
       const ret = await runRetention(deps, { log });
       if (ret.ran) log.info(ret, 'Purga diaria de datos caducados');

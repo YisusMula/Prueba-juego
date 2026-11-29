@@ -34,6 +34,7 @@ export interface OutboxRow {
   subject: string;
   text_body: string;
   html_body: string;
+  list_unsubscribe: string | null;
   attempts: number;
   created_at: Date;
 }
@@ -41,7 +42,7 @@ export interface OutboxRow {
 export async function enqueueEmail(db: DB, message: MailMessage): Promise<string> {
   const row = await db
     .insertInto('email_outbox')
-    .values({ to_address: message.to, subject: message.subject, text_body: message.text, html_body: message.html, next_attempt_at: sql<Date>`now()` })
+    .values({ to_address: message.to, subject: message.subject, text_body: message.text, html_body: message.html, list_unsubscribe: message.listUnsubscribe ?? null, next_attempt_at: sql<Date>`now()` })
     .returning('id')
     .executeTakeFirstOrThrow();
   return row.id;
@@ -77,7 +78,7 @@ async function claim(db: DB, opts: { ids?: string[]; limit: number }): Promise<O
       LIMIT ${opts.limit}
       FOR UPDATE SKIP LOCKED
     )
-    RETURNING o.id, o.to_address, o.subject, o.text_body, o.html_body, o.attempts, o.created_at`.execute(db);
+    RETURNING o.id, o.to_address, o.subject, o.text_body, o.html_body, o.list_unsubscribe, o.attempts, o.created_at`.execute(db);
   return r.rows;
 }
 
@@ -89,11 +90,11 @@ export interface OutboxResult {
 
 async function deliver(db: DB, mailer: Mailer, row: OutboxRow, onError?: (err: unknown, row: OutboxRow) => void): Promise<'sent' | 'retried' | 'failed'> {
   try {
-    await mailer.send({ to: row.to_address, subject: row.subject, text: row.text_body, html: row.html_body });
+    await mailer.send({ to: row.to_address, subject: row.subject, text: row.text_body, html: row.html_body, ...(row.list_unsubscribe ? { listUnsubscribe: row.list_unsubscribe } : {}) });
     // Enviado: los cuerpos (enlaces con token) se vacían en el mismo UPDATE.
     await db
       .updateTable('email_outbox')
-      .set({ status: 'sent', sent_at: sql<Date>`now()`, last_error: null, text_body: '', html_body: '' })
+      .set({ status: 'sent', sent_at: sql<Date>`now()`, last_error: null, text_body: '', html_body: '', list_unsubscribe: null })
       .where('id', '=', row.id)
       .execute();
     return 'sent';
@@ -108,7 +109,7 @@ async function deliver(db: DB, mailer: Mailer, row: OutboxRow, onError?: (err: u
         status: final ? 'failed' : 'pending',
         last_error: summarizeError(err),
         // Fallido definitivo: ya no se enviará, así que los cuerpos (con enlaces de un solo uso) se vacían.
-        ...(final ? { text_body: '', html_body: '' } : {}),
+        ...(final ? { text_body: '', html_body: '', list_unsubscribe: null } : {}),
         next_attempt_at: final ? sql<Date>`now()` : sql<Date>`now() + make_interval(secs => ${wait})`,
       })
       .where('id', '=', row.id)

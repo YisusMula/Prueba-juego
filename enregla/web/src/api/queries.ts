@@ -143,6 +143,25 @@ export function useMembership(orgId: string) {
     queryFn: () => api.get<{ role: string; dailyReminder: boolean; weeklyReviewReminder?: boolean }>(`${base(orgId)}/membership`),
   });
 }
+export type EmailPrefs = { trial: boolean; alerts: boolean; summary: boolean; reminders: boolean };
+/** 2E: preferencias de emails no esenciales de la persona (Ajustes → Cuenta). */
+export function useEmailPrefs() {
+  return useQuery({ queryKey: ['email-prefs'] as const, queryFn: () => api.get<{ preferences: EmailPrefs }>('/api/account/email-preferences').then((r) => r.preferences) });
+}
+
+export type FirstStepKey = 'temperature' | 'tablet' | 'allergens' | 'pdf';
+export type FirstSteps = { steps: { key: FirstStepKey; done: boolean; optional: boolean }[]; hidden: boolean; completed: boolean };
+/** 2D.2: primeros pasos del local (se marcan solos según lo que se ha hecho). */
+export function useFirstSteps(orgId: string, enabled = true) {
+  return useQuery({
+    enabled,
+    queryKey: keys.orgScoped(orgId, 'first-steps'),
+    queryFn: () => api.get<FirstSteps>(`${base(orgId)}/first-steps`),
+    staleTime: 0,
+    refetchOnWindowFocus: 'always',
+  });
+}
+
 /** Registros personalizados del local (activos y desactivados) y plantillas sugeridas. */
 export function useCustomTemplates(orgId: string) {
   return useQuery({

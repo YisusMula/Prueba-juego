@@ -26,16 +26,16 @@ test('registro → verificación por email → login → alta guiada del local',
   await expect(page.getByText('Confirma tu email para entrar')).toBeVisible();
 
   const link = await lastEmailLink(email, '/verificar-email');
+  // 2D.1: el enlace confirma el email e INICIA SESIÓN: se llega directo al alta del local, sin volver a escribir nada.
   await page.goto(link);
-  await expect(page.getByText('¡Email confirmado!')).toBeVisible();
-  // Sin el texto repetido («¡Email confirmado!» + «Email confirmado.»)
-  await expect(page.getByText('Email confirmado. Ya puedes')).toHaveCount(0);
+  await expect(page).toHaveURL(/\/nuevo-local/);
   // El token se quita de la barra de direcciones
   expect(page.url()).not.toContain('token=');
-  await page.getByRole('link', { name: 'Entrar y configurar mi local' }).click();
-  await page.getByLabel('Email').fill(email);
-  await page.getByLabel('Contraseña', { exact: true }).fill(password);
-  await page.getByRole('button', { name: 'Entrar', exact: true }).click();
+  // El enlace es de un solo uso.
+  const again = await page.context().newPage();
+  await again.goto(link);
+  await expect(again.getByText('No hemos podido usar este enlace')).toBeVisible();
+  await again.close();
 
   await expect(page).toHaveURL(/\/nuevo-local/);
   await expect(page.getByText('Son 5 pasos')).toBeVisible();
@@ -47,7 +47,11 @@ test('registro → verificación por email → login → alta guiada del local',
   // El segundo paso es paso=2 en la URL.
   await expect(page).toHaveURL(/paso=2/);
   await expect(page.getByText('Paso 2 de 5')).toBeVisible();
-  await expect(page.getByText(/Cámara|Congelador|Vitrina/).first()).toBeVisible();
+  // 2D.3: vocabulario de un bar («Nevera», no «Cámara frigorífica») y botón para quitar lo que no tiene.
+  await expect(page.getByText('Nevera', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Cámara frigorífica', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Quitar Congelador' }).click();
+  await expect(page.getByRole('button', { name: 'Volver a poner Congelador' })).toBeVisible();
   await page.getByRole('button', { name: 'Siguiente' }).click();
   await expect(page.getByRole('heading', { name: 'Revisa la limpieza' })).toBeVisible();
   await page.getByRole('button', { name: 'Siguiente' }).click();
@@ -73,8 +77,13 @@ test('registro → verificación por email → login → alta guiada del local',
   await page.getByRole('button', { name: 'Ir al panel de hoy' }).click();
   await expect(page).toHaveURL(/\/locales\/[0-9a-f-]+\/hoy/);
   // Todo se ha dado de alta hoy: se muestra, pero empieza a contar mañana (fuera del progreso).
-  await expect(page.getByRole('heading', { name: 'Nada obligatorio hoy' })).toBeVisible();
+  // 2D.2: el primer día, en lugar de «Nada obligatorio hoy», la lista de primeros pasos.
+  await expect(page.getByRole('heading', { name: 'Primeros pasos' })).toBeVisible();
+  await expect(page.getByTestId('first-steps-progress')).toContainText('0 de 4');
+  await expect(page.getByTestId('first-step-tablet')).toContainText('(opcional)');
   await expect(page.getByRole('heading', { name: 'Empieza a contar mañana' })).toBeVisible();
+  // El equipo quitado en el alta no sale en Hoy.
+  await expect(page.getByText('Congelador', { exact: true })).toHaveCount(0);
   await expect(page.getByText('Opcional hoy').first()).toBeVisible();
   // Con todo en orden y más de una semana de prueba, no hay tarjeta de suscripción en Hoy.
   await expect(page.getByTestId('subscription-card')).toHaveCount(0);

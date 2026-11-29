@@ -9,6 +9,7 @@ import { checkPasswordPolicy, getDummyHash, hashSecret, verifySecret } from '../
 import { audit } from '../../lib/audit.js';
 import { emails, mailCtxFrom } from '../../lib/emails.js';
 import { clearSessionCookie, createSession, deleteUserSessions, setSessionCookie } from './sessions.js';
+import { queueOnce } from '../notifications/followup.js';
 import { consumeEmailToken, createEmailToken, invalidateUserTokens, peekEmailToken } from './tokens.js';
 
 export function userView(u: { id: string; email: string; name: string; email_verified_at: Date | null; created_at?: Date }) {
@@ -75,14 +76,33 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     return reply.status(202).send(ACCEPTED);
   });
 
-  app.post('/verify-email', async (req) => {
+  /**
+   * Confirma el email y, con el mismo enlace de un solo uso (y su caducidad de 24 h), inicia sesión: misma
+   * rotación y misma cookie que el login. Si el navegador ya tenía una sesión de OTRA cuenta, se cierra
+   * (nunca se mezclan dos cuentas) y la respuesta lo indica (`replacedSession`). Una sesión de la misma
+   * cuenta se rota. Queda en la auditoría (`auth.email_verified` con `signedIn`).
+   */
+  app.post('/verify-email', async (req, reply) => {
     await enforce(rateLimiter, `token:ip:${req.ip}`, config.rateLimits.tokenIp);
     const { token } = parse(S.tokenBody, req.body);
     const row = await consumeEmailToken(deps, token, 'verify_email');
     if (!row) throw invalidToken();
-    await db.updateTable('users').set({ email_verified_at: sql<Date>`coalesce(email_verified_at, now())` }).where('id', '=', row.user_id).execute();
-    await audit(db, { event: 'auth.email_verified', userId: row.user_id, ip: req.ip });
-    return { message: 'Email confirmado. Ya puedes iniciar sesión.' };
+    const user = await db
+      .updateTable('users')
+      .set({ email_verified_at: sql<Date>`coalesce(email_verified_at, now())` })
+      .where('id', '=', row.user_id)
+      .returning(['id', 'email', 'name', 'email_verified_at', 'created_at'])
+      .executeTakeFirstOrThrow();
+    const replacedSession = !!req.auth && req.auth.user.id !== user.id;
+    // Rotación: cualquier sesión presentada en esta petición se descarta (la de otra cuenta, también).
+    if (req.auth) await db.deleteFrom('sessions').where('id', '=', req.auth.sessionId).execute();
+    const sessionToken = await createSession(deps, user.id, req);
+    setSessionCookie(reply, deps, sessionToken);
+    await audit(db, { event: 'auth.email_verified', userId: user.id, ip: req.ip, metadata: { signedIn: true, ...(replacedSession ? { replacedSessionOf: req.auth!.user.id } : {}) } });
+    // Bienvenida: una sola vez por persona (clave única), en la bandeja de salida.
+    const welcome = await queueOnce(db, user.id, 'welcome', null, () => emails.welcome(ctx, user.email, user.id));
+    if (welcome) app.deliverEmails([welcome]);
+    return { message: 'Email confirmado.', user: userView(user), signedIn: true, replacedSession };
   });
 
   app.post('/resend-verification', async (req, reply) => {

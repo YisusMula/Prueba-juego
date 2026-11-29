@@ -1,3 +1,4 @@
+import { suggestsRawEgg } from '@/lib/foodHints';
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
@@ -244,6 +245,11 @@ function DishDialog({ dish, categories, onClose, onSaved }: { dish: Dish | null;
             </datalist>
           </Field>
         </div>
+        {suggestsRawEgg(name) ? (
+          <Callout tone="info" title="Puede llevar huevo crudo o poco cocinado" live="polite" data-testid="egg-hint">
+            Por el nombre, este plato podría llevar huevo fresco. Revisa el alérgeno «Huevo» y, al anotar su cocinado, marca «Lleva huevo fresco» para que la referencia sea la más exigente. Es solo una sugerencia: no se marca nada automáticamente.
+          </Callout>
+        ) : null}
         <Field label="Descripción" optional error={errors.description}>
           <Textarea value={description} onChange={(e) => setDescription(e.target.value)} maxLength={LIMITS.dishDescription} rows={2} />
         </Field>

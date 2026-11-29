@@ -357,16 +357,140 @@ function TokenActionPage({
   );
 }
 
+type VerifyResult = { message: string; signedIn?: boolean; replacedSession?: boolean; user?: { name: string } };
+
+/**
+ * 2D.1: el enlace de verificación confirma el email e INICIA SESIÓN (el servidor pone la cookie, con la
+ * misma rotación que el login). Si el navegador tenía la sesión de otra cuenta, el servidor la cierra y lo
+ * dice: aquí se avisa antes de continuar, en lugar de saltar al panel sin explicación.
+ */
 export function VerifyEmailPage() {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const token = useHashTokenOnce();
+  const [state, setState] = useState<{ status: 'loading' | 'ok' | 'error'; message?: string; replaced?: boolean }>({
+    status: token ? 'loading' : 'error',
+    message: token ? undefined : 'Este enlace está incompleto. Ábrelo de nuevo desde el email, sin cortarlo.',
+  });
+  useEffect(() => {
+    if (!token) return;
+    postOnce<VerifyResult>('/api/auth/verify-email', token).then(
+      async (r) => {
+        if (!r.signedIn) return setState({ status: 'ok' });
+        storage.setSessionHint(true);
+        // H1: las demás pestañas vuelven a preguntar quién tiene la sesión (puede ser otra cuenta).
+        announceSession('login');
+        qc.clear();
+        await qc.invalidateQueries({ queryKey: keys.account });
+        if (r.replacedSession) setState({ status: 'ok', replaced: true });
+        else navigate('/app', { replace: true });
+      },
+      (err: unknown) => setState({ status: 'error', message: errorMessage(err) }),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
   return (
-    <TokenActionPage
-      title="Confirmar email"
-      docTitle="Confirmar email"
-      url="/api/auth/verify-email"
-      successTitle="¡Email confirmado!"
-      successText="Ya puedes entrar con tu email y tu contraseña."
-      successAction={{ to: '/entrar?next=%2Fapp', label: 'Entrar y configurar mi local' }}
-    />
+    <AuthLayout title="Confirmar email" docTitle="Confirmar email">
+      {state.status === 'loading' ? (
+        <div className="flex items-center gap-3 text-lg" role="status">
+          <Spinner /> Confirmando tu email…
+        </div>
+      ) : state.status === 'ok' ? (
+        <div className="space-y-5">
+          <Callout tone="ok" title="¡Email confirmado!" live="polite">
+            {state.replaced ? 'Hemos cerrado la sesión que había abierta en este navegador (era de otra cuenta) y has entrado con la cuenta que acabas de confirmar.' : 'Ya puedes entrar con tu email y tu contraseña.'}
+          </Callout>
+          <LinkButton to={state.replaced ? '/app' : '/entrar?next=%2Fapp'} size="lg" block>
+            {state.replaced ? 'Continuar' : 'Entrar y configurar mi local'}
+          </LinkButton>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          <Callout tone="bad" title="No hemos podido usar este enlace" live="assertive">
+            {state.message}
+          </Callout>
+          <LinkButton to="/entrar" variant="secondary" block>
+            Ir a entrar
+          </LinkButton>
+        </div>
+      )}
+    </AuthLayout>
+  );
+}
+
+/**
+ * 2E.4: baja de un clic de los emails no esenciales, sin iniciar sesión. El token firmado va en el fragmento
+ * de la URL (no llega a los logs). Al abrir el enlace se da de baja esa categoría y se ofrece deshacerlo
+ * (los escáneres de enlaces de los clientes de correo no ejecutan JavaScript, así que no la activan).
+ */
+export function UnsubscribePage() {
+  const token = useHashTokenOnce();
+  const [state, setState] = useState<{ status: 'loading' | 'off' | 'on' | 'error'; label?: string; message?: string }>({
+    status: token ? 'loading' : 'error',
+    message: token ? undefined : 'Este enlace de baja está incompleto. Ábrelo de nuevo desde el email, sin cortarlo.',
+  });
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!token) return;
+    postOnce<{ label: string }>('/api/email/unsubscribe', token).then(
+      (r) => setState({ status: 'off', label: r.label }),
+      (err: unknown) => setState({ status: 'error', message: errorMessage(err) }),
+    );
+  }, [token]);
+  const toggle = async (path: 'resubscribe' | 'unsubscribe') => {
+    if (!token) return;
+    setBusy(true);
+    try {
+      const r = await api.post<{ label: string }>(`/api/email/${path}`, { token });
+      setState({ status: path === 'resubscribe' ? 'on' : 'off', label: r.label });
+    } catch (err) {
+      setState({ status: 'error', message: errorMessage(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <AuthLayout title="Baja de emails" docTitle="Baja de emails">
+      {state.status === 'loading' ? (
+        <div className="flex items-center gap-3 text-lg" role="status">
+          <Spinner /> Dándote de baja…
+        </div>
+      ) : state.status === 'off' ? (
+        <div className="space-y-5">
+          <Callout tone="ok" title="Listo, te has dado de baja" live="polite">
+            Ya no recibirás {state.label}. Los emails de tu cuenta y de seguridad (confirmación, contraseña, cambio de email, invitaciones) seguirán llegando porque son necesarios.
+          </Callout>
+          <Button variant="secondary" block loading={busy} onClick={() => void toggle('resubscribe')}>
+            Me he equivocado: volver a recibirlos
+          </Button>
+          <p className="text-sm text-ink-muted">
+            Puedes elegir qué emails recibir en cualquier momento desde Ajustes → Cuenta.
+          </p>
+          <LinkButton to="/app" variant="ghost" block>
+            Ir a la aplicación
+          </LinkButton>
+        </div>
+      ) : state.status === 'on' ? (
+        <div className="space-y-5">
+          <Callout tone="info" title="Volverás a recibirlos" live="polite">
+            Hemos vuelto a activar {state.label}.
+          </Callout>
+          <Button variant="secondary" block loading={busy} onClick={() => void toggle('unsubscribe')}>
+            Darme de baja otra vez
+          </Button>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          <Callout tone="bad" title="No hemos podido usar este enlace" live="assertive">
+            {state.message}
+          </Callout>
+          <p className="text-sm text-ink-muted">Si tienes cuenta, puedes elegir qué emails recibir en Ajustes → Cuenta.</p>
+          <LinkButton to="/entrar" variant="secondary" block>
+            Ir a entrar
+          </LinkButton>
+        </div>
+      )}
+    </AuthLayout>
   );
 }
 

@@ -82,10 +82,11 @@ El proxy de Vite mantiene la SPA y la API en el mismo origen: el navegador enví
 
 - Marca: `VITE_APP_NAME` (por defecto "EnRegla"), leída solo en `src/config/brand.ts` y en `vite.config.ts` (título y manifiesto).
 - **Datos legales del titular y contacto**: variables de entorno de compilación documentadas en [`web/.env.example`](web/.env.example):
-  - Obligatorias para publicar: `VITE_LEGAL_OWNER_NAME` (nombre o razón social), `VITE_LEGAL_TAX_ID` (NIF), `VITE_LEGAL_ADDRESS`, `VITE_LEGAL_CONTACT_EMAIL`, `VITE_LEGAL_HOSTING_PROVIDER`, `VITE_LEGAL_LAST_UPDATED`.
-  - Opcionales: `VITE_LEGAL_REGISTRY_DATA`, `VITE_LEGAL_HOSTING_LOCATION`, `VITE_LEGAL_EMAIL_PROVIDER`, `VITE_LEGAL_JURISDICTION`, `VITE_SUPPORT_EMAIL` (pie de la web, Facturación y pantallas de error) y `VITE_PUBLIC_URL` (canonical, Open Graph y `sitemap.xml`).
+  - Obligatorias para publicar: `VITE_LEGAL_OWNER_NAME` (nombre o razón social), `VITE_LEGAL_TAX_ID` (NIF), `VITE_LEGAL_ADDRESS`, `VITE_LEGAL_CONTACT_EMAIL`, `VITE_LEGAL_HOSTING_PROVIDER`, `VITE_LEGAL_LAST_UPDATED` y, desde el bloque C, los de la sección «Quién está detrás» de la portada: `VITE_OWNER_NAME`, `VITE_OWNER_CITY` y `VITE_SUPPORT_EMAIL` (contacto: portada, preguntas frecuentes, pie, Facturación y pantallas de error). Nunca se inventan testimonios, clientes ni cifras.
+  - Opcionales: `VITE_LEGAL_REGISTRY_DATA`, `VITE_LEGAL_HOSTING_LOCATION`, `VITE_LEGAL_EMAIL_PROVIDER`, `VITE_LEGAL_JURISDICTION`, `VITE_OWNER_PHOTO_URL` (foto de «Quién está detrás»: ruta del **mismo origen**, p. ej. `/fundador.jpg` en `web/public`; la CSP no admite imágenes externas y el build rechaza una URL) y `VITE_PUBLIC_URL` (canonical, Open Graph y `sitemap.xml`).
   - En desarrollo, lo que falte se ve como marcador resaltado. **`npm run build` (producción) FALLA** con la lista de variables que faltan, salvo que se pase explícitamente `VITE_ALLOW_PLACEHOLDER_LEGAL=true` (solo para e2e/CI; `npm run e2e` y el workflow de CI lo usan). En Docker se pasan como `--build-arg` (los compose las toman del `--env-file`).
-- **SEO**: el build genera `robots.txt` (portada y legales indexables; app, cocina, carta pública, autenticación y API no) y, con `VITE_PUBLIC_URL`, `sitemap.xml` y el `link rel=canonical`. Imagen social propia `web/public/og-image.png` (1200×630, `npm run og-image` la regenera). `<noscript>` con la descripción, el precio y los enlaces legales.
+- **Demo en la propia web**: `npm run build:demo` compila la demo (la interfaz real con un backend simulado en el navegador, sin `/api`) en `web/dist-demo/`; si existe, el servidor la sirve bajo **`/demo/`** con la misma CSP estricta y `noindex` (el `Dockerfile` la compila). La portada enlaza «Prueba la demo» y «Ver un informe de ejemplo» (`/demo/informe-ejemplo.pdf`). `npm run demo:check` la prueba tal y como se verá como Artifact.
+- **SEO**: el build genera `robots.txt` (portada y legales indexables; app, cocina, carta pública, `/demo/`, autenticación y API no) y, con `VITE_PUBLIC_URL`, `sitemap.xml` y el `link rel=canonical`. Imagen social propia `web/public/og-image.png` (1200×630, `npm run og-image` la regenera). `<noscript>` con la descripción, el precio y los enlaces legales.
 - **Cifras**: la fuente de texto (Atkinson Hyperlegible) dibuja el cero con barra; las cifras 0–9 usan las de Bricolage (sin barra) mediante `unicode-range`.
 - Los esquemas zod y constantes se importan directamente de `server/src/schemas` (alias `@shared/schemas`).
 - `localStorage` solo guarda: el token del dispositivo de cocina (la tablet no tiene sesión; solo sirve para `/api/kiosk/*`, viaja en `Authorization` y se borra al recibir 401 o con «Desvincular esta tablet»; se revoca desde Ajustes → Dispositivos de cocina), el último local abierto y un indicador booleano de "hay sesión". La sesión real es la cookie httpOnly.
@@ -125,10 +126,12 @@ Todas están documentadas en [`server/.env.example`](server/.env.example) y se v
 | `PAST_DUE_READ_ONLY_DAYS` | no (`21`) | Días en `past_due` (cobro fallido) tras los que el local pasa a solo lectura |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_MONTHLY`, `STRIPE_PRICE_ANNUAL` | no | Las cuatro o ninguna. Sin ellas la facturación responde 503 |
 | `SESSION_ABSOLUTE_DAYS`, `SESSION_IDLE_HOURS` | no | Caducidad de sesiones (30 días / 168 h) |
-| `SCHEDULER_ENABLED`, `SCHEDULER_INTERVAL_SECONDS` | no | Recordatorio diario, avisos de fin de prueba y limpieza/purga periódica |
+| `SCHEDULER_ENABLED`, `SCHEDULER_INTERVAL_SECONDS` | no | Recordatorio diario, avisos de fin de prueba, emails de seguimiento (ciclo de la prueba, alertas, resumen mensual) y limpieza/purga periódica |
 | `EMAIL_WORKER_ENABLED`, `EMAIL_WORKER_INTERVAL_SECONDS` | no (`true`, `15`) | Worker de reintentos de la bandeja de salida de emails |
 | `ORG_DELETION_GRACE_DAYS` | no (`30`) | Días que un local pendiente de eliminación se conserva (restaurable) |
 | `WEB_DIST_DIR` | no | Build del frontend (por defecto `../web/dist`) |
+| `DEMO_DIST_DIR` | no | Demo compilada que se sirve bajo `/demo/` (por defecto `../web/dist-demo`; sin ella, `/demo/` da 404) |
+| `EMAIL_LINK_SECRET` | no | Clave (≥ 32 caracteres) que firma los enlaces de baja de los emails no esenciales; si falta, se deriva de `KIOSK_PIN_PRIVATE_KEY`. Cambiarla invalida los enlaces ya enviados (OPERACIONES §15) |
 | `MIGRATE_ON_START` | no | `false` para no migrar al arrancar |
 | `KIOSK_PIN_PRIVATE_KEY` (y `KIOSK_PIN_PRIVATE_KEY_PREVIOUS` al rotar) | sí | Clave privada RSA (PEM, ≥ 2048 bits; `\n` como saltos de línea) para descifrar el PIN que la tablet guarda cifrado en su cola sin conexión. Créala con `sh deploy/generate-kiosk-pin-key.sh`; rotación en OPERACIONES §14. En desarrollo se genera al arrancar |
 
@@ -237,6 +240,11 @@ Ejemplos:
 - **Lecturas fuera de rango**: cuentan como hechas en el porcentaje («Hecho con alerta»), y si la última lectura del día de un equipo está fuera de rango aparece «Volver a medir» hasta una lectura correcta posterior.
 - **Kiosko**: el PIN se verifica al identificarse (`/api/kiosk/verify-pin`) y otra vez en cada alta; el PIN solo vive en memoria (sin conexión, también en la cola hasta enviarlo; lo verifica el servidor al sincronizar). Tras cada registro, «Seguir como Ana» durante 15 s; si no se pulsa, vuelve a «¿Quién eres?». «Corregir» el registro recién hecho durante 2 minutos (misma tablet y persona, crea una corrección). Salir del modo cocina o desvincular la tablet piden la contraseña de un propietario o encargado (en el servidor).
 
+## Emails y comunicaciones
+
+- **Esenciales** (cuenta y seguridad: verificación, restablecimiento y cambio de contraseña o email, invitaciones, avisos de eliminación): no se pueden desactivar.
+- **No esenciales** (bloque C): bienvenida y ciclo de la prueba (días 1, 3 —solo si aún no hay registros—, 7, aviso de fin de prueba y +7 / +30 días si no ha contratado), alertas de registros (fuera de rango sin acción correctora, incidencia abierta más de 24 h, firma sin verificar; como mucho un email por local y hora), resumen mensual de los locales de pago y recordatorios. Cada persona los activa o desactiva por categoría en Ajustes → Cuenta, y cada email lleva un enlace de baja de un clic (sin iniciar sesión, token firmado) y las cabeceras `List-Unsubscribe` / `List-Unsubscribe-Post`. Se envían en la hora local del local (no de madrugada), una sola vez aunque haya varias instancias. Detalle: `docs/API.md` §29 y `docs/OPERACIONES.md` §15.
+
 ## Retención de datos
 
 Una tarea diaria de la app (la misma maquinaria que el recordatorio: advisory lock de PostgreSQL y marca en `job_runs`, así que se ejecuta una vez al día aunque haya varias instancias) purga lo temporal; los **locales** y la **auditoría** los purga el servicio `maintenance` (cada hora, con el rol propietario: la app no tiene permiso para hacerlo):
@@ -252,6 +260,7 @@ Una tarea diaria de la app (la misma maquinaria que el recordatorio: advisory lo
 | Locales pendientes de eliminación (`maintenance`) | al vencer el plazo (30 días; `ORG_DELETION_GRACE_DAYS`, con un mínimo fijado en la base de datos) o, si el titular pidió la eliminación inmediata, en la próxima pasada (como mucho una hora); con todos sus datos. Salvaguarda: con más de 3 purgas en 24 h no purga ninguna y avisa |
 | Claves de idempotencia | 7 días |
 | Emails de la bandeja de salida | enviados: 6 horas; fallidos definitivos: 3 días |
+| Marcas de «email ya enviado» y de alertas avisadas (`lifecycle_emails`, `alert_marks`) | mientras exista la cuenta o el local (solo guardan qué se envió, no su contenido) |
 
 Al borrar una cuenta, sus eventos de auditoría se **seudonimizan** (la base de datos solo lo permite para cuentas ya borradas): se conserva el id aleatorio del usuario (ya no apunta a nadie), pero se quitan la IP y los emails (`email`, `from`, `to`), también su email en eventos de terceros (p. ej. la invitación que recibió). Los registros APPCC no se purgan (son del local y se borran solo al eliminarlo definitivamente).
 

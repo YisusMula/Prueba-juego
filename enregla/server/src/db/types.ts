@@ -12,6 +12,11 @@ export interface UsersTable {
   name: string;
   /** Fin de la prueba gratuita de la cuenta (fijado al crear su primer local). */
   trial_ends_at: TimestampNullable;
+  /** Preferencias de emails no esenciales (0016). */
+  mail_trial: Generated<boolean>;
+  mail_alerts: Generated<boolean>;
+  mail_summary: Generated<boolean>;
+  mail_reminders: Generated<boolean>;
   created_at: Timestamp;
   updated_at: Timestamp;
 }
@@ -83,6 +88,8 @@ export interface OrganizationsTable {
   city: string | null;
   province: string | null;
   sanitary_registry: string | null;
+  /** Último email de alertas del local (0016): como mucho uno por hora. */
+  last_alert_email_at: TimestampNullable;
   /** Valores de referencia propios del local (0011); null = los de referencia. */
   reference_values: Json<Record<string, unknown> | null> | null;
   created_at: Timestamp;
@@ -98,6 +105,8 @@ export interface MembershipsTable {
   daily_reminder: Generated<boolean>;
   /** Aviso semanal de periodo sin revisar (0011). */
   weekly_review_reminder: Generated<boolean>;
+  /** «Primeros pasos» ocultados por esta persona (0016). */
+  first_steps_hidden_at: TimestampNullable;
   created_at: Timestamp;
 }
 
@@ -321,8 +330,24 @@ export interface EmailOutboxTable {
   attempts: Generated<number>;
   next_attempt_at: Timestamp;
   last_error: string | null;
+  /** URL de baja de un clic (0016); se vacía al enviar, como los cuerpos. */
+  list_unsubscribe: string | null;
   created_at: Timestamp;
   sent_at: TimestampNullable;
+}
+
+export interface LifecycleEmailsTable {
+  user_id: string;
+  dedupe_key: string;
+  organization_id: string | null;
+  created_at: Generated<Date>;
+}
+
+export interface AlertMarksTable {
+  organization_id: string;
+  kind: 'out_of_range' | 'incident_open' | 'unverified';
+  record_id: string;
+  created_at: Generated<Date>;
 }
 
 export interface CustomTemplateItem {
@@ -420,6 +445,8 @@ export interface Database {
   custom_record_templates: CustomRecordTemplatesTable;
   custom_template_config_history: CustomTemplateConfigHistoryTable;
   responsible_verifications: ResponsibleVerificationsTable;
+  lifecycle_emails: LifecycleEmailsTable;
+  alert_marks: AlertMarksTable;
 }
 
 export type User = Selectable<UsersTable>;

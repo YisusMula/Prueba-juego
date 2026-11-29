@@ -17,6 +17,9 @@ WORKDIR /src
 ARG VITE_APP_NAME
 ARG VITE_PUBLIC_URL
 ARG VITE_SUPPORT_EMAIL
+ARG VITE_OWNER_NAME
+ARG VITE_OWNER_CITY
+ARG VITE_OWNER_PHOTO_URL
 ARG VITE_LEGAL_OWNER_NAME
 ARG VITE_LEGAL_TAX_ID
 ARG VITE_LEGAL_ADDRESS
@@ -30,10 +33,12 @@ ARG VITE_LEGAL_JURISDICTION
 ARG VITE_ALLOW_PLACEHOLDER_LEGAL
 # Se copia el contexto (filtrado por .dockerignore) para poder comprobar si web/ existe.
 COPY . .
-RUN mkdir -p /app/web/dist && \
+# La demo (npm run build:demo) se compila aparte y el servidor la sirve bajo /demo/ (no usa ninguna VITE_*).
+RUN mkdir -p /app/web/dist /app/web/dist-demo && \
     if [ -f web/package.json ]; then \
       cd web && (if [ -f package-lock.json ]; then npm ci; else npm install; fi) && npm run build && \
-      cp -r dist/. /app/web/dist/; \
+      npm run build:demo && \
+      cp -r dist/. /app/web/dist/ && cp -r dist-demo/. /app/web/dist-demo/; \
     else \
       echo "web/ no existe: la imagen servirá solo la API"; \
     fi
@@ -52,7 +57,8 @@ COPY --from=server-build --chown=node:node /app/server/migrations ./migrations
 # Fuentes Unicode del PDF (DejaVu Sans + licencia): dist/modules/reports/pdf.js las busca en ../../../assets.
 COPY --from=server-build --chown=node:node /app/server/assets ./assets
 COPY --from=web-build --chown=node:node /app/web/dist /app/web/dist
-# Si el build web está vacío (sin index.html) el servidor lo ignora y sirve solo la API.
+COPY --from=web-build --chown=node:node /app/web/dist-demo /app/web/dist-demo
+# Si el build web está vacío (sin index.html) el servidor lo ignora y sirve solo la API; sin dist-demo/index.html no hay /demo/.
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

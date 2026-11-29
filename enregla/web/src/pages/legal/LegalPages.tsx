@@ -93,30 +93,43 @@ export function PrivacyPage() {
       <h2>3. Para qué y con qué base legal</h2>
       <ul>
         <li>Prestar el servicio contratado y gestionar tu cuenta (ejecución del contrato).</li>
-        <li>Enviarte emails necesarios: confirmación, recuperación de contraseña, invitaciones y recordatorios que puedes desactivar (ejecución del contrato e interés legítimo).</li>
+        <li>Enviarte los emails de cuenta y seguridad (confirmación, recuperación de contraseña, cambio de email, invitaciones, aviso de eliminación), que son necesarios para prestar el servicio (ejecución del contrato), y los avisos de uso y seguimiento descritos en el apartado 4 (interés legítimo en que conozcas y aproveches el servicio contratado o en prueba).</li>
         <li>Seguridad, prevención de abusos y auditoría (interés legítimo).</li>
         <li>Facturación y obligaciones contables y fiscales (obligación legal).</li>
       </ul>
-      <h2>4. Cuánto tiempo los conservamos</h2>
+      <h2>4. Comunicaciones por email</h2>
+      <p>Enviamos dos tipos de emails:</p>
+      <ul>
+        <li>
+          <strong>Esenciales</strong>, que no se pueden desactivar mientras tengas la cuenta: confirmación del email, restablecimiento y cambio de contraseña o de email, invitaciones a un local y avisos de eliminación de un local o de la cuenta.
+        </li>
+        <li>
+          <strong>No esenciales</strong>, que puedes desactivar por categoría: el ciclo de la prueba gratuita (bienvenida, consejos de los primeros días, resumen de la primera semana, aviso de fin de prueba y un par de mensajes después, solo si no has contratado), las alertas de registros (fuera de rango sin acción correctora, incidencias abiertas más de 24 horas o registros con la firma sin verificar, agrupadas como mucho en un email por local y hora), el resumen mensual de los locales de pago y los recordatorios diarios y semanales.
+        </li>
+      </ul>
+      <p>
+        Cada email no esencial lleva un enlace para darte de baja con un solo clic, sin iniciar sesión (y las cabeceras estándar de baja de los clientes de correo). También puedes cambiar estas preferencias en Ajustes → Cuenta. No enviamos publicidad de terceros ni cedemos tu email para comunicaciones comerciales. Los emails con enlaces de un solo uso se guardan de forma temporal solo hasta su envío.
+      </p>
+      <h2>5. Cuánto tiempo los conservamos</h2>
       <p>
         Mientras mantengas la cuenta o el local. Al eliminar un local, queda 30 días pendiente de eliminación (se puede restaurar y sus
         datos se pueden seguir consultando y exportando) y después se borra con todos sus registros; también puedes pedir que se borre de
         inmediato. Al eliminar tu cuenta se borran sus datos, salvo los que debamos conservar por obligación legal durante los plazos
         establecidos.
       </p>
-      <h2>5. Con quién los compartimos</h2>
+      <h2>6. Con quién los compartimos</h2>
       <p>
         Con proveedores que nos ayudan a prestar el servicio, como encargados del tratamiento: alojamiento (<L k="hostingProvider" />
         {LEGAL.hostingLocation.value ? `, servidores en ${LEGAL.hostingLocation.value}` : ''}), envío de email
         {LEGAL.emailProvider.value ? ` (${LEGAL.emailProvider.value})` : ''} y pagos (Stripe). No vendemos datos ni los usamos para publicidad.
       </p>
-      <h2>6. Tus derechos</h2>
+      <h2>7. Tus derechos</h2>
       <p>
         Puedes acceder, rectificar, suprimir, oponerte, limitar el tratamiento y pedir la portabilidad de tus datos escribiendo a{' '}
         <L k="contactEmail" />. Desde la aplicación puedes exportar todos los datos de tu local y eliminar tu cuenta. Si no estás conforme, puedes
         reclamar ante la Agencia Española de Protección de Datos (www.aepd.es).
       </p>
-      <h2>7. Datos que introduces de otras personas</h2>
+      <h2>8. Datos que introduces de otras personas</h2>
       <p>
         Si das de alta a personal de cocina o invitas a encargados, eres responsable de informarles de que sus datos se tratan en {APP_NAME} para
         llevar los registros del local.

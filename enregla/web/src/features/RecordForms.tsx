@@ -1,3 +1,4 @@
+import { suggestsRawEgg } from '@/lib/foodHints';
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import {
   POLAR_COMPOUNDS_LIMIT,
@@ -967,6 +968,22 @@ export function CocinadoForm(p: Props<'cocinado'>) {
           description: `Referencia orientativa: ${formatTemp(v === 'cocinado' ? r.cookingMinTemp : r.reheatMinTemp)} o más en el centro`,
         }))}
       />
+      {process !== 'regeneracion' && !freshEgg && suggestsRawEgg(product) ? (
+        <Callout
+          tone="info"
+          title="¿Lleva huevo fresco o poco cocinado?"
+          live="polite"
+          action={
+            process === 'cocinado' ? (
+              <Button variant="secondary" size="md" onClick={() => setFreshEgg(true)}>
+                Marcar «Lleva huevo fresco»
+              </Button>
+            ) : undefined
+          }
+        >
+          {process === 'cocinado' ? `Por el nombre del plato podría llevarlo. Si es así, márcalo: la referencia pasa a ${formatTemp(r.cookingEggMinTemp)} o más.` : 'Por el nombre del plato podría llevarlo. Elige «Cocinado» y, si es así, marca «Lleva huevo fresco».'}
+        </Callout>
+      ) : null}
       {process === 'cocinado' ? (
         <Checkbox
           checked={freshEgg}

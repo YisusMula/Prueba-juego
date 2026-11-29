@@ -20,6 +20,7 @@ Guía para quien despliega EnRegla por primera vez en un servidor propio (un VPS
 12. [Memoria del contenedor e informes PDF](#12-memoria-del-contenedor-e-informes-pdf)
 13. [Roles de la base de datos (registros no modificables)](#13-roles-de-la-base-de-datos-registros-no-modificables)
 14. [La tablet de cocina: modo de acceso guiado](#14-la-tablet-de-cocina-modo-de-acceso-guiado)
+15. [Emails de seguimiento, baja y la demo en /demo/](#15-emails-de-seguimiento-baja-y-la-demo-en-demo)
 
 ---
 
@@ -384,3 +385,14 @@ Quién firma en la tablet: tras elegir persona, la franja «Registrando como Ana
 
 PIN bloqueado: tras 5 PIN erróneos, la persona queda bloqueada **1 minuto**; si se repite sin que nadie acierte, **5** y luego **15** minutos. Un propietario o encargado lo desbloquea al momento en la propia tablet («Desbloquear (responsable)», con su email y contraseña; queda en la auditoría) o en Ajustes → Personal. Ajustes avisa si alguien del personal no tiene PIN: sin PIN, cualquiera puede firmar con su nombre.
 
+## 15. Emails de seguimiento, baja y la demo en /demo/
+
+**Emails (bloque C).** Además de los de cuenta y seguridad, el planificador de la app (`SCHEDULER_ENABLED=true`, un pase cada `SCHEDULER_INTERVAL_SECONDS`) encola: bienvenida (al verificar el email), ciclo de la prueba (días 1, 3, 7, aviso de fin de prueba y +7/+30 días si no ha contratado), alertas de registros y resumen mensual de los locales de pago (detalle en API §29.4). Todos pasan por la bandeja de salida (apartado 9), así que un SMTP caído no los pierde. **Con varias instancias no se duplican**: cada envío lleva una marca única en la base de datos (`lifecycle_emails`, `alert_marks`) escrita en la misma transacción que el encolado, y cada pasada toma un *advisory lock*. Se envían en la hora **local de cada local** (9:00–20:00; las alertas, 7:00–23:00). Si el planificador estuvo parado, cada email tolera un día de retraso (el de la prueba) o tres (el resumen mensual); pasado eso no se envía.
+
+- **Qué vigilar:** `SELECT dedupe_key, count(*) FROM lifecycle_emails GROUP BY 1` (cuántos de cada tipo) y `last_alert_email_at` de `organizations`. Un pico de alertas se agrupa como mucho en un email por local y hora; si un local recibe uno cada hora de forma continua, hay registros nuevos fuera de rango sin acción cada hora: es información real, no un fallo.
+- **Baja de un clic:** cada email no esencial lleva un enlace firmado y las cabeceras `List-Unsubscribe` / `List-Unsubscribe-Post`. La firma usa **`EMAIL_LINK_SECRET`** (opcional, mínimo 32 caracteres; si no se define, se deriva de `KIOSK_PIN_PRIVATE_KEY`, que ya es obligatoria). **Si cambias o pierdes esa clave, los enlaces de baja de emails ya enviados dejan de valer** (la persona aún puede desactivarlos en Ajustes → Cuenta); define `EMAIL_LINK_SECRET` y no la rotes sin necesidad. El enlace abre `{APP_URL}/baja`, que no necesita sesión. Para que los proveedores de correo (Gmail, Yahoo) acepten la baja, el dominio de `MAIL_FROM` necesita SPF, DKIM y DMARC (apartado 9).
+- **Pruebas manuales:** con `MAIL_TRANSPORT=console` el email aparece en el log con su `List-Unsubscribe`. Para ver el ciclo de un usuario de prueba, retrasa `users.trial_ends_at` y `organizations.trial_ends_at` con SQL (no hay reloj de pruebas en producción).
+
+**Demo en `/demo/`.** El `Dockerfile` ejecuta `npm run build:demo` y copia `web/dist-demo` a `/app/web/dist-demo`; el servidor la sirve bajo `/demo/` (misma CSP que el resto, `noindex`). Sin ese directorio (o fuera de Docker, si no has compilado la demo), `/demo/` da 404 y la portada tendría un enlace roto: compílala siempre en el despliegue. `DEMO_DIST_DIR` permite ponerla en otra ruta. La demo no habla con `/api` ni con la base de datos. Comprobación tras desplegar: `curl -I https://TU_DOMINIO/demo/` (200, `X-Robots-Tag: noindex, nofollow`) y `curl -I https://TU_DOMINIO/demo/informe-ejemplo.pdf` (`application/pdf`).
+
+**Variables de compilación de la web (portada).** `VITE_OWNER_NAME`, `VITE_OWNER_CITY` y `VITE_SUPPORT_EMAIL` son **obligatorias** en el build de producción (como los datos legales; el build falla listándolas, salvo `VITE_ALLOW_PLACEHOLDER_LEGAL=true`, solo para pruebas). `VITE_OWNER_PHOTO_URL` es opcional y debe ser una **ruta del mismo origen** (p. ej. `/fundador.jpg` con el fichero en `web/public`): la CSP no admite imágenes de otros sitios y el build rechaza una URL externa. Se pasan como `--build-arg` (docker-compose las lee del entorno).

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { test as base, expect, type Page } from '@playwright/test';
+import { test as base, expect, request as playwrightRequest, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -17,7 +17,7 @@ export async function lastEmailLink(to: string, pathPrefix: string, timeoutMs = 
     const log = readFileSync(path.join(runtime, 'server.log'), 'utf8');
     const blocks = log.split('=== EMAIL (desarrollo) ===').slice(1).filter((b) => b.includes(`Para: ${to}`));
     for (const b of blocks.reverse()) {
-      const m = b.match(new RegExp(`https?://[^\\s]+${pathPrefix}#token=[A-Za-z0-9_-]+`));
+      const m = b.match(new RegExp(`https?://[^\\s]+${pathPrefix}#token=[A-Za-z0-9_.-]+`));
       if (m) return m[0];
     }
     await new Promise((r) => setTimeout(r, 250));
@@ -96,15 +96,20 @@ export const apiHeaders = (page: Page) => ({ 'X-Requested-With': 'XMLHttpRequest
 /** Crea, verifica (por el enlace del email) y deja lista una cuenta nueva. */
 export async function createVerifiedAccount(page: Page, email: string, password: string, name: string) {
   const origin = `http://localhost:${process.env.E2E_PORT ?? '3100'}`;
-  const res = await page.request.post(`${origin}/api/auth/register`, {
-    data: { email, password, name },
-    headers: { 'X-Requested-With': 'XMLHttpRequest', Origin: origin },
-  });
+  const headers = { 'X-Requested-With': 'XMLHttpRequest', Origin: origin };
+  const res = await page.request.post(`${origin}/api/auth/register`, { data: { email, password, name }, headers });
   expect(res.status()).toBe(202);
   const link = await lastEmailLink(email, '/verificar-email');
   const token = link.split('#token=')[1]!;
-  const v = await page.request.post(`${origin}/api/auth/verify-email`, { data: { token }, headers: { 'X-Requested-With': 'XMLHttpRequest', Origin: origin } });
-  expect(v.status()).toBe(200);
+  // Desde el bloque C, verificar el email INICIA SESIÓN (pone la cookie): se hace en un contexto de peticiones
+  // aparte para no cambiar la sesión del navegador de la prueba.
+  const isolated = await playwrightRequest.newContext({ storageState: { cookies: [], origins: [] } });
+  try {
+    const v = await isolated.post(`${origin}/api/auth/verify-email`, { data: { token }, headers });
+    expect(v.status()).toBe(200);
+  } finally {
+    await isolated.dispose();
+  }
 }
 
 /**

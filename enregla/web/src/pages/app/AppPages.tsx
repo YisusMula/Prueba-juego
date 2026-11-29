@@ -18,6 +18,7 @@ import { Checkbox, Field, Input } from '@/components/ui/Form';
 import { Icon } from '@/components/icons/Icon';
 import { ALERT_LABELS, RECORD_ICON, RECORD_TINT } from '@/features/recordMeta';
 import { DownloadButton } from '@/features/DownloadButton';
+import { FirstStepsCard, useShowFirstSteps } from '@/features/FirstSteps';
 import { periodDueText, startedAtText, plural, addDaysIso, formatLocalDate, formatLongDate, formatCompliance, formatRange, formatTemp, formatTime, localDateIn, relativeDays } from '@/lib/format';
 import { cn } from '@/lib/cn';
 import { storage } from '@/lib/storage';
@@ -121,7 +122,10 @@ export function TodayPage() {
 export const correctedLaterText = (n: number) => `${n} ${n === 1 ? 'completada' : 'completadas'} con un registro posterior (corrección o anotado sin conexión)`;
 
 function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queued: QueueItem[] }) {
-  const { path } = useOrgContext();
+  const { path, orgId, readOnly, org } = useOrgContext();
+  // 2D.2: primeros pasos (no en solo lectura ni pendiente de eliminación). En el primer día, sin tareas
+  // exigibles todavía, sustituyen al «Nada obligatorio hoy».
+  const firstSteps = useShowFirstSteps(orgId, !readOnly && !org.deletionScheduledAt).show;
   const inQueue = pendingToday(queued, tz);
   const sending = (n: number) => (n > 0 ? ` · ${n} sin enviar` : '');
   const today = data.date;
@@ -153,6 +157,8 @@ function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queu
   return (
     <div className="space-y-8">
       <section aria-labelledby="resumen" className={cn('grid gap-4', subCard && 'lg:grid-cols-[1.4fr_1fr]')}>
+        {firstSteps && summary.total === 0 ? <FirstStepsCard orgId={orgId} path={path} /> : null}
+        {firstSteps && summary.total === 0 ? null : (
         <Card className="flex items-center gap-5">
           {summary.total > 0 ? (
             <ProgressRing percent={summary.percent} label={`${formatCompliance(summary.percent)} de las tareas de hoy hechas`} />
@@ -192,9 +198,11 @@ function TodayContent({ data, tz, queued }: { data: TodayTasks; tz: string; queu
             ) : null}
           </div>
         </Card>
+        )}
         {subCard ? <SubscriptionCard notice={subCard} /> : null}
       </section>
 
+      {firstSteps && summary.total > 0 ? <FirstStepsCard orgId={orgId} path={path} /> : null}
       <QueuedNotice items={queued} tz={tz} />
       <ReviewNotice review={data.review} />
 
@@ -651,8 +659,15 @@ export function ReportsPage() {
   const today = localDateIn(tz);
   const [params, setParams] = useSearchParams();
   const [reviewOpen, setReviewOpen] = useState(() => params.get('revisar') != null);
-  const [preset, setPreset] = useState<Preset>('30');
-  const [custom, setCustom] = useState(() => presetRange('30', today));
+  // 2E: el enlace del resumen mensual por email trae ?desde=AAAA-MM-DD&hasta=AAAA-MM-DD.
+  const linked = (() => {
+    const f = params.get('desde');
+    const t = params.get('hasta');
+    const ok = (v: string | null): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
+    return ok(f) && ok(t) && f <= t ? { from: f, to: t } : null;
+  })();
+  const [preset, setPreset] = useState<Preset>(linked ? 'custom' : '30');
+  const [custom, setCustom] = useState(() => linked ?? presetRange('30', today));
   const range = preset === 'custom' ? custom : presetRange(preset, today);
   const [types, setTypes] = useState<Set<RecordType>>(new Set(RECORD_TYPES));
 

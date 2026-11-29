@@ -120,6 +120,8 @@ Cámaras y sótanos sin wifi son habituales, y dos competidores lo anuncian.
 
 ### 2D. Activación: del registro al primer valor (3–4 días)
 
+> **Estado: hecho el 29 de noviembre de 2026** (migración 0016, API §29): sesión directa al verificar el email (token de un solo uso; si había la sesión de otra cuenta se cierra y se avisa; auditado), «Primeros pasos» (temperatura, tablet opcional, alérgenos de un plato, primer PDF) que se marcan solos y se ocultan por persona, alta guiada con el vocabulario del local («Nevera» en bares y cafeterías) y «Quitar» equipos antes de terminar, confirmación «Informe descargado» con «Abrir» y «Compartir» cuando el navegador lo permite, y sugerencia (nunca automática) de «lleva huevo fresco» al cocinar o crear tortilla, mayonesa, alioli, tiramisú, carbonara… Pendiente de evaluación independiente; el atajo «Marcar los que faltan como No contiene» no se ha hecho (no figuraba en el encargo del bloque C).
+
 - Iniciar sesión automáticamente al verificar el email (hoy hay que volver a escribir email y contraseña; es el punto de mayor abandono).
 - Primer día: en lugar de "Nada obligatorio hoy", una lista de primeros pasos (primera temperatura, vincular la tablet, descargar el primer PDF) con progreso.
 - Plantilla del alta en el vocabulario del local (por ejemplo "Nevera" para bares) y botón para quitar equipos que no tiene.
@@ -127,6 +129,8 @@ Cámaras y sótanos sin wifi son habituales, y dos competidores lo anuncian.
 - Atajo "Marcar los que faltan como No contiene" al revisar alérgenos, con confirmación explícita.
 
 ### 2E. Retención por email (3–4 días)
+
+> **Estado: hecho el 29 de noviembre de 2026** (migración 0016, API §29.4–29.5, OPERACIONES §15): bienvenida, días 1, 3 (solo sin registros) y 7, día 11 unificado con el aviso de fin de prueba existente, +7 y +30 días para quien no ha contratado, alertas agrupadas (como mucho un email por local y hora), resumen mensual de los locales de pago, preferencias por persona en Ajustes, baja de un clic con token firmado y cabeceras `List-Unsubscribe`, y política de privacidad actualizada. Probado con reloj simulado. No verificado: entrega real a Gmail/Outlook ni el comportamiento de «baja con un clic» de sus clientes (necesita SPF/DKIM/DMARC, fase 4).
 
 Plantillas en `server/src/lib/emails.ts`; envío por la bandeja de salida existente.
 
@@ -136,6 +140,8 @@ Plantillas en `server/src/lib/emails.ts`; envío por la bandeja de salida existe
 - Todos con baja de suscripción a los emails no esenciales.
 
 ### 2F. Portada y confianza (2–3 días + contenido del propietario)
+
+> **Estado: hecho el 29 de noviembre de 2026** (API §29.6): la demo compilada se sirve en `/demo/` con la misma CSP y `noindex` (el `Dockerfile` la compila), la portada enlaza «Prueba la demo» y «Ver un informe de ejemplo», sección «Quién está detrás» con `VITE_OWNER_NAME`, `VITE_OWNER_CITY`, `VITE_OWNER_PHOTO_URL` (opcional) y `VITE_SUPPORT_EMAIL` (obligatorias en el build de producción), y las preguntas sobre Sanidad, datos, falta de wifi (que ahora funciona sin conexión, explicado con sus límites) y alta asistida. **Pendiente del propietario**: aportar nombre, ciudad, email (y foto si quiere) reales; sin ellos el build de producción falla. Sin testimonios ni cifras inventadas.
 
 - Sección "Quién está detrás" con nombre, ciudad y contacto real (lo aporta el propietario).
 - Enlazar la demo interactiva y el PDF de ejemplo, que ya existen.

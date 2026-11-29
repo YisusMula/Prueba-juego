@@ -206,8 +206,8 @@ La cuenta y el email se crean justo después de responder (la respuesta no esper
 Errores: 400 `VALIDATION_ERROR`, 429.
 
 ### POST `/api/auth/verify-email`
-Cuerpo: `{ token: string }` → `200 { "message": "Email confirmado. Ya puedes iniciar sesión." }`
-Errores: 400 `INVALID_TOKEN`, 429.
+Cuerpo: `{ token: string }` → `200 { "message": "Email confirmado.", "user": User, "signedIn": true, "replacedSession": boolean }` **y inicia sesión** (cookie de sesión, §29.1).
+Errores: 400 `INVALID_TOKEN` (caducado, ya usado o inventado), 429.
 
 ### POST `/api/auth/resend-verification`
 Cuerpo: `{ email: string }` → `202 { "message": … }` (siempre).
@@ -797,6 +797,9 @@ Cuerpo: `{ email: string; password: string }` → `200 { ok: true, by: { name: s
 | GET | `/healthz`, `/readyz` | – |
 | POST | `/api/auth/register` · `/verify-email` · `/resend-verification` · `/login` · `/logout` · `/password-reset/request` · `/password-reset/confirm` · `/email-change/confirm` | – |
 | POST | `/api/auth/logout-all` | sesión |
+| GET/PATCH | `/api/account/email-preferences` · `/api/orgs/{orgId}/first-steps` | sesión |
+| GET/POST | `/api/email/unsubscribe` · POST `/api/email/resubscribe` | token firmado (sin sesión ni CSRF) |
+| GET | `/demo/`, `/demo/*` | – (si la demo está compilada) |
 | GET/PATCH/DELETE | `/api/account` | sesión |
 | POST | `/api/account/password` · `/api/account/email` | sesión |
 | POST | `/api/invitations/preview` | – |
@@ -1144,3 +1147,55 @@ Si la hora observada del cierre es anterior al inicio, la base de datos lo marca
 ### 28.7 Idempotencia de las altas desde la web ligada al usuario (N4)
 `POST /api/orgs/{orgId}/records` incluye el **usuario de la sesión** en la huella de idempotencia: la misma `Idempotency-Key` con otro usuario del mismo local responde **409 `CONFLICT`** (igual que con otro cuerpo) y no devuelve el registro ajeno. Para el mismo usuario nada cambia (200 repetido). Sin migración: la huella no se guarda con el usuario, solo cambia lo que se calcula; una clave de un alta anterior a este cambio que se reenvíe después recibe 409 (la cola web lo deja en error y la persona vuelve a anotarlo). Las correcciones (`/amendments`) no cambian.
 
+---
+
+## 29. Fase 2, bloque C: activación, seguimiento por email y demo (migración `0016`)
+
+### 29.1 Sesión al verificar el email (2D.1)
+`POST /api/auth/verify-email` consume el token (un solo uso, 24 h) y **crea la sesión** con la misma rotación y la misma cookie que `/login`:
+
+```ts
+200 { message: 'Email confirmado.', user: User, signedIn: true, replacedSession: boolean }
+```
+
+- Si la petición traía una sesión **de otra cuenta**, se cierra (nunca se mezclan) y `replacedSession` es `true`; la web lo avisa antes de continuar. Si traía una sesión de la misma cuenta, se rota (cookie nueva).
+- Auditoría: `auth.email_verified` con `metadata: { signedIn: true, replacedSessionOf?: userId }`. Una cuenta que ya estaba verificada no puede usar el enlace otra vez (token consumido).
+- La **bienvenida** (§29.4) se encola una sola vez por persona al verificar.
+- Seguridad residual: quien registre el email de otra persona fija la contraseña de esa cuenta; si la víctima abre el enlace entra en una cuenta cuya contraseña conoce el atacante. Ya era así con «Entrar» tras verificar (el aviso «si no lo creaste tú, no lo confirmes» sigue en el email); ahora la sesión se crea al abrir el enlace.
+
+### 29.2 Primeros pasos: `GET|PATCH /api/orgs/{orgId}/first-steps`
+```ts
+GET   → { steps: { key: 'temperature'|'tablet'|'allergens'|'pdf'; done: boolean; optional: boolean }[]; hidden: boolean; completed: boolean }
+PATCH { hidden: boolean } → { hidden }
+```
+`done` lo calcula el servidor de lo que ha ocurrido de verdad: algún registro de temperatura; alguna tablet vinculada y no revocada (`optional: true`); algún plato con los alérgenos revisados; algún `report.generated` con `format: 'pdf'` en la auditoría del local. `completed` = todos los no opcionales hechos. `hidden` es **por persona y local** (`memberships.first_steps_hidden_at`). Cualquier miembro; `PATCH` funciona también en solo lectura (es una preferencia personal).
+
+### 29.3 Alta guiada y plantillas (2D.3)
+Las plantillas de equipos usan el vocabulario del tipo de negocio: bar y cafetería llevan **«Nevera»** (tipo `camara`), el resto «Cámara…». «Quitar» en el alta es `PATCH /equipment/{id}` con `active: false` (los equipos no se borran: sus registros los referencian).
+
+### 29.4 Emails de seguimiento (2E)
+Todos van por la bandeja de salida (`email_outbox`), con asunto fijo + `· {APP_NAME}` (nunca texto de usuario; los nombres de local van entre «» en el cuerpo, acotados). «Una sola vez» lo garantiza una marca única en la misma transacción que el encolado (`lifecycle_emails (user_id, dedupe_key)`) y un advisory lock: con varias instancias no hay duplicados. La hora es la **local del local**: ciclo de la prueba y resumen mensual entre las 9:00 y las 20:00; alertas entre las 7:00 y las 23:00.
+
+| Email | Cuándo | A quién | Categoría de baja |
+|---|---|---|---|
+| Bienvenida | al verificar el email | la persona | `trial` |
+| Día 1 «Cómo anotar tu primera temperatura» | día 1 de la prueba (tolera un día de retraso) | propietario | `trial` |
+| Día 3 «Todavía no has anotado ningún registro» | día 3, **solo si no hay ningún registro** en sus locales | propietario | `trial` |
+| Día 7 «Tu primera semana» | día 7: registros, % de tareas y alertas de los 7 días, con enlace a Informes | propietario | `trial` |
+| Día 11 / fin de prueba | el aviso existente («3 días antes» y «hoy»; con la prueba de 14 días, el «3 días antes» es el día 11): **no se duplica** | propietario | `trial` |
+| +7 y +30 días tras acabar la prueba | solo a quien **no ha contratado** (ningún local suyo con suscripción) | propietario | `trial` |
+| Alerta «Alerta en tus registros» | un registro fuera de rango **sin acción correctora**, una incidencia abierta **más de 24 h** o un registro con la **firma sin verificar**; agrupadas, **como mucho un email por local y hora** (`organizations.last_alert_email_at`) con todo lo pendiente (máx. 10 por lista) | propietarios y encargados | `alerts` |
+| Resumen mensual | los días 1–3 del mes (hora local), del mes anterior: cumplimiento, días con huecos, alertas (y cuántas sin acción), incidencias abiertas, enlace a `/informes?desde=…&hasta=…` | propietarios y encargados de locales **de pago** (suscripción activa o en cobro fallido) | `summary` |
+| Recordatorio diario/semanal | el existente | miembros con el aviso activo | `reminders` |
+
+Origen de los datos: «sin acción correctora» usa el mismo criterio que el PDF (`correctiveAction`, motivo de rechazo en recepción, acción en plagas). Cada alerta se avisa una sola vez por registro **raíz** (`alert_marks`), así que una corrección que sigue sin acción no repite el aviso. Solo registros recientes (fuera de rango y firma sin verificar: 48 h / 7 días; incidencias: entre 24 h y 7 días) para no inundar tras un despliegue. No se avisa de locales en solo lectura ni pendientes de eliminación. Nunca a cuentas sin verificar.
+
+### 29.5 Baja y preferencias (2E.4)
+- Preferencias por persona (columnas `users.mail_trial|alerts|summary|reminders`, por defecto activas): `GET /api/account/email-preferences` → `{ preferences: { trial, alerts, summary, reminders } }`; `PATCH` con cualquier subconjunto (`strict`: otras claves → 400). Cada cambio queda en la auditoría (`account.email_preferences`, `via: 'settings'|'link'`). Los emails de cuenta y seguridad (verificación, restablecimiento y cambio de contraseña o email, invitaciones, avisos de eliminación de local o cuenta) **no tienen categoría ni interruptor**.
+- Cada email no esencial lleva el enlace `{APP_URL}/baja#token=…` y las cabeceras **`List-Unsubscribe: <{APP_URL}/api/email/unsubscribe?token=…>`** y **`List-Unsubscribe-Post: List-Unsubscribe=One-Click`** (RFC 8058).
+- Token: `<userId>.<categoría>.<HMAC-SHA256 base64url>` firmado con `EMAIL_LINK_SECRET` (o derivado de `KIOSK_PIN_PRIVATE_KEY`). Solo sirve para dar de baja o reactivar **esa categoría de esa persona**; no caduca. Cambiar la clave invalida los enlaces ya enviados.
+- `POST /api/email/unsubscribe` y `POST /api/email/resubscribe`: token en la query (`?token=`, como lo envía el cliente de correo, con cuerpo `application/x-www-form-urlencoded` ignorado) o en JSON `{ token }` (la página `/baja`). **Sin sesión y exentas de CSRF** (la credencial es el token). `200 { category, label, enabled }`; token inválido → 400 `INVALID_TOKEN`; 429 por IP (`tokenIp`). Repetir no cambia nada ni audita otra vez.
+- `GET /api/email/unsubscribe?token=…`: `303` a `{APP_URL}/baja#token=…` (para quien abre el enlace de la cabecera en un navegador). La baja la hace la página `/baja` al cargar (JavaScript) y ofrece «volver a recibirlos»: los escáneres de enlaces del correo no ejecutan JavaScript, así que un simple `GET` nunca da de baja.
+
+### 29.6 La demo en la propia web (2F)
+Si existe `web/dist-demo/index.html` (o `DEMO_DIST_DIR`), el servidor sirve la demo compilada (`npm run build:demo`) bajo **`/demo/`** con la misma CSP estricta que el resto: `GET /demo` → 301 a `/demo/`; `GET /demo/` devuelve el `index.html` del Artifact envuelto en un documento completo (`<!doctype html>`, `viewport`, `<meta name="robots" content="noindex, nofollow">`); `GET /demo/assets/*` (caché inmutable), `/demo/informe-ejemplo.pdf` e imágenes. Solo tipos conocidos (js, css, fuentes, png, svg, pdf, json); cualquier otra ruta o salida de la carpeta → 404. Todo lleva `X-Robots-Tag: noindex, nofollow` y `robots.txt` añade `Disallow: /demo/`. Sin demo compilada, `/demo/` es 404 (no cae en la SPA). La demo no usa `/api`: es todo navegador. El service worker de la web no intercepta `/demo/`.

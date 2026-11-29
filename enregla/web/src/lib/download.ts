@@ -24,7 +24,7 @@ export function filenameFromDisposition(header: string | null, fallback: string)
  * Se pide con fetch para poder mostrar los errores (límite de filas, 429 con Retry-After…)
  * en lugar de descargar un JSON de error.
  */
-export async function downloadFile(url: string, fallbackName: string): Promise<string> {
+export async function downloadFile(url: string, fallbackName: string): Promise<{ name: string; blob: Blob }> {
   let res: Response;
   try {
     res = await platform.fetch(url, {
@@ -67,5 +67,22 @@ export async function downloadFile(url: string, fallbackName: string): Promise<s
   a.click();
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
-  return name;
+  return { name, blob };
+}
+
+/** ¿Puede este navegador compartir el fichero (hoja de compartir del móvil)? Solo con soporte real de `navigator.share` con ficheros. */
+export function canShareFile(file: File): boolean {
+  try {
+    return typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] });
+  } catch {
+    return false;
+  }
+}
+
+/** Abre el fichero descargado en una pestaña nueva (visor de PDF del navegador). Devuelve false si el navegador lo bloquea. */
+export function openDownloaded(blob: Blob): boolean {
+  const href = URL.createObjectURL(blob);
+  const w = window.open(href, '_blank', 'noopener');
+  window.setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  return w !== null;
 }

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Navigate } from 'react-router';
 import { PublicLayout } from '@/layouts/PublicLayout';
 import { LinkButton } from '@/components/ui/Button';
@@ -6,6 +6,8 @@ import { Icon, type IconName } from '@/components/icons/Icon';
 import { AllergenIcon } from '@/components/icons/AllergenIcon';
 import { TilePattern } from '@/layouts/AuthLayout';
 import { APP_NAME, PRICING } from '@/config/brand';
+import { LEGAL, SUPPORT_EMAIL } from '@/config/legal';
+import { OWNER, OWNER_PHOTO_URL } from '@/config/owner';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 import { storage } from '@/lib/storage';
 import { formatNumber, formatCompliance } from '@/lib/format';
@@ -25,6 +27,7 @@ export function LandingPage() {
       <KitchenBand />
       <AllergenSection />
       <Pricing />
+      <WhoIsBehind />
       <Faq />
       <FinalCta />
     </PublicLayout>
@@ -53,13 +56,20 @@ function Hero() {
             <LinkButton to="/registro" size="lg" iconRight="arrowRight">
               Pruébalo {PRICING.trialDays} días gratis
             </LinkButton>
+            {/* Enlaces normales (no del router): /demo/ es otra página servida por el servidor. */}
             <a
-              href="#como-funciona"
+              href="/demo/"
+              data-testid="hero-demo"
               className="inline-flex min-h-14 items-center justify-center gap-2 rounded-xl border border-line-strong bg-surface px-6 text-lg font-semibold hover:bg-surface-2"
             >
-              Ver cómo funciona
+              Prueba la demo
             </a>
           </div>
+          <p className="mt-3">
+            <a href="/demo/informe-ejemplo.pdf" target="_blank" rel="noopener" data-testid="hero-sample-report" className="inline-flex min-h-11 items-center gap-1.5 font-semibold text-brand-strong underline underline-offset-4 hover:no-underline dark:text-brand">
+              <Icon name="report" size={18} /> Ver un informe de ejemplo (PDF)
+            </a>
+          </p>
           <p className="mt-4 flex flex-wrap gap-x-5 gap-y-1 text-ink-muted">
             <span className="inline-flex items-center gap-1.5"><Icon name="check" size={18} className="text-ok" /> IVA no incluido · sin permanencia</span>
             <span className="inline-flex items-center gap-1.5"><Icon name="check" size={18} className="text-ok" /> Listo en 5 minutos</span>
@@ -325,7 +335,15 @@ function Pricing() {
   );
 }
 
-const FAQ: { q: string; a: string }[] = [
+const Mark = ({ text }: { text: string }) => (
+  <mark className="placeholder-mark" data-testid="owner-placeholder">
+    [{text}]
+  </mark>
+);
+/** Email de soporte (VITE_SUPPORT_EMAIL) como enlace, o su marcador si falta. */
+const SupportLink = () => (SUPPORT_EMAIL ? <a href={`mailto:${SUPPORT_EMAIL}`} className="font-semibold underline underline-offset-4">{SUPPORT_EMAIL}</a> : <Mark text="Email de soporte" />);
+
+const FAQ: { q: string; a: ReactNode }[] = [
   {
     q: '¿Necesito tarjeta para probarlo?',
     a: `No. Tienes ${PRICING.trialDays} días con todas las funciones sin dar ningún dato de pago (una prueba por cuenta). Si te convence, eliges plan mensual o anual.`,
@@ -335,16 +353,41 @@ const FAQ: { q: string; a: string }[] = [
     a: `No. ${APP_NAME} te ayuda a llevar al día los registros que tu plan de autocontrol te pide. Las plantillas de equipos, rangos y limpieza son orientativas: revísalas con tu plan o con tu asesor y adáptalas a tu local. No garantizamos el resultado de ninguna inspección.`,
   },
   {
+    q: '¿Vale ante Sanidad?',
+    a: (
+      <>
+        {APP_NAME} te ayuda a llevar los registros de tu autocontrol y a enseñarlos en un informe PDF ordenado (quién anotó cada cosa, cuándo, qué se corrigió y qué faltó), pero no certifica nada ni garantiza cómo valorará una inspección tus registros: eso depende de tu plan de autocontrol y de la normativa de tu comunidad autónoma. Las plantillas y los rangos siguen guías oficiales (el Real Decreto 1086/2020 y las guías de autocontrol de varias comunidades, citadas una por una con su fuente en nuestra documentación de valores de referencia) y son orientativos: cada local adapta su plan. Si quieres ver las fuentes, escríbenos a <SupportLink />.
+      </>
+    ),
+  },
+  {
+    q: '¿Dónde están mis datos y cuánto tiempo se guardan?',
+    a: (
+      <>
+        Tus datos están en los servidores de nuestro proveedor de alojamiento ({LEGAL.hostingProvider.value ?? <Mark text="Proveedor de alojamiento" />}
+        {LEGAL.hostingLocation.value ? `, ${LEGAL.hostingLocation.value}` : ''}); la política de privacidad detalla quién trata cada dato. Mientras mantengas el local, no borramos tus registros por antigüedad. Si eliminas un local, queda 30 días pendiente de eliminación (puedes restaurarlo y seguir descargando tus informes) y después se borra con todos sus registros; también puedes pedir el borrado inmediato. Puedes exportar todos tus datos cuando quieras.
+      </>
+    ),
+  },
+  {
+    q: '¿Y si no hay wifi en la cocina?',
+    a: `Funciona sin conexión, con límites que conviene conocer. Si la tablet o el móvil ya han abierto la aplicación con internet alguna vez, vuelve a abrirla sin conexión y deja anotar temperaturas, limpiezas y el resto de registros: se guardan en el propio dispositivo y se envían solos al volver la conexión, sin duplicarse. Esos registros quedan marcados como «anotados sin conexión» en la aplicación, en el PDF y en el CSV, con la hora real en que se anotaron. Un registro enviado más de 24 horas después se marca «fuera de plazo», y si el reloj del dispositivo va desajustado se indica. En la tablet, el PIN de cada persona lo comprueba el servidor al enviar: si no coincide, el registro se guarda sin firma y avisa en «Hoy». Las correcciones de un registro necesitan conexión. Mientras algo no se haya enviado solo está en ese dispositivo: si se borran los datos del navegador o se pierde la tablet, se pierde. La aplicación avisa de lo que queda por enviar.`,
+  },
+  {
+    q: '¿Me lo configuráis vosotros?',
+    a: (
+      <>
+        El alta es de autoservicio y lleva unos 5 minutos: eliges el tipo de negocio y cargas una plantilla de equipos y limpieza que ajustas a tu local. Si prefieres que te acompañemos en el alta (alta asistida), escríbenos a <SupportLink /> y lo hablamos.
+      </>
+    ),
+  },
+  {
     q: '¿Qué pasa cuando termina la prueba?',
     a: 'Si no eliges plan, el local pasa a modo solo lectura: no se pueden añadir registros, pero puedes consultarlos, descargar informes y exportar tus datos.',
   },
   {
     q: '¿Qué necesito en la cocina?',
     a: 'Cualquier tablet o móvil con navegador e internet. Desde Ajustes generas un código QR, lo escaneas con la tablet y queda vinculada. Se puede instalar como app.',
-  },
-  {
-    q: '¿Y si se cae internet?',
-    a: 'La aplicación avisa de que no hay conexión. Los registros necesitan internet para guardarse con la hora del servidor, así que si se corta, anótalo y regístralo en cuanto vuelva.',
   },
   {
     q: '¿Puedo corregir un registro mal apuntado?',
@@ -359,6 +402,28 @@ const FAQ: { q: string; a: string }[] = [
     a: 'Desde Ajustes → Facturación, cuando quieras y sin permanencia. Puedes exportar todos tus datos y eliminar el local en cualquier momento.',
   },
 ];
+
+/** «Quién está detrás»: nombre, ciudad y contacto reales (variables de compilación). Sin testimonios ni cifras inventadas. */
+function WhoIsBehind() {
+  return (
+    <section id="quien-esta-detras" className="scroll-mt-20 py-16 sm:py-20" aria-labelledby="quien-titulo">
+      <div className="mx-auto flex max-w-3xl flex-col items-center gap-6 px-4 text-center sm:flex-row sm:items-start sm:gap-8 sm:px-6 sm:text-left">
+        {OWNER_PHOTO_URL ? <img src={OWNER_PHOTO_URL} alt="" width={112} height={112} className="size-28 shrink-0 rounded-3xl border border-line object-cover" /> : null}
+        <div>
+          <h2 id="quien-titulo" className="text-3xl font-extrabold sm:text-4xl">
+            Quién está detrás
+          </h2>
+          <p className="mt-3 text-lg text-ink-muted" data-testid="owner-text">
+            {APP_NAME} la hace {OWNER.name.value ?? <Mark text={OWNER.name.placeholder} />}, desde {OWNER.city.value ?? <Mark text={OWNER.city.placeholder} />}. Si tienes una duda, quieres ayuda con el alta o algo no te encaja, escríbenos.
+          </p>
+          <p className="mt-3 text-lg">
+            Contacto: <SupportLink />.
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}
 
 function Faq() {
   return (

@@ -6,6 +6,11 @@ export interface MailMessage {
   subject: string;
   text: string;
   html: string;
+  /**
+   * Emails no esenciales: URL de baja de un clic. Se envía en las cabeceras List-Unsubscribe y
+   * List-Unsubscribe-Post (RFC 8058). Los emails de cuenta y seguridad no la llevan.
+   */
+  listUnsubscribe?: string;
 }
 
 export interface Mailer {
@@ -28,7 +33,7 @@ export class MemoryMailer implements Mailer {
 /** Transporte de desarrollo: imprime el email por consola (incluye enlaces con tokens; solo para desarrollo). */
 export class ConsoleMailer implements Mailer {
   send(message: MailMessage): Promise<void> {
-    console.log(`\n=== EMAIL (desarrollo) ===\nPara: ${message.to}\nAsunto: ${message.subject}\n\n${message.text}\n==========================\n`);
+    console.log(`\n=== EMAIL (desarrollo) ===\nPara: ${message.to}\nAsunto: ${message.subject}${message.listUnsubscribe ? `\nList-Unsubscribe: <${message.listUnsubscribe}>` : ''}\n\n${message.text}\n==========================\n`);
     return Promise.resolve();
   }
 }
@@ -53,7 +58,12 @@ export class SmtpMailer implements Mailer {
     });
   }
   async send(message: MailMessage): Promise<void> {
-    await this.transporter.sendMail({ from: this.from, ...message });
+    const { listUnsubscribe, ...rest } = message;
+    await this.transporter.sendMail({
+      from: this.from,
+      ...rest,
+      ...(listUnsubscribe ? { headers: { 'List-Unsubscribe': `<${listUnsubscribe}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } } : {}),
+    });
   }
   close(): Promise<void> {
     this.transporter.close();

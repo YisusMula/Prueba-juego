@@ -15,6 +15,8 @@ const NOINDEX = [
   '/cocina',
   '/carta/',
   '/api/',
+  '/demo/',
+  '/baja',
   '/entrar',
   '/registro',
   '/revisa-tu-correo',
@@ -135,10 +137,10 @@ export default defineConfig(({ mode }) => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,svg,png,woff2,webmanifest}'],
-          globIgnores: ['og-image.png'],
+          globIgnores: ['og-image.png', 'demo/**'],
           navigateFallback: '/index.html',
           // Nunca se sirve la SPA (ni nada de caché) para la API, descargas ni salud.
-          navigateFallbackDenylist: [/^\/api(\/|$)/, /^\/healthz$/, /^\/readyz$/, /^\/robots\.txt$/, /^\/sitemap\.xml$/],
+          navigateFallbackDenylist: [/^\/api(\/|$)/, /^\/demo(\/|$)/, /^\/healthz$/, /^\/readyz$/, /^\/robots\.txt$/, /^\/sitemap\.xml$/],
           runtimeCaching: [],
           cleanupOutdatedCaches: true,
         },

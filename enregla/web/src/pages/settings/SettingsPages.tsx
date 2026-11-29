@@ -5,7 +5,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { AUDIT_EVENT_LABELS, LIMITS, TIMEZONE_LABELS, changeEmailBody, createDeviceBody, inviteBody, timezoneLabel, updateAccountBody } from '@shared/schemas';
 import { api, errorMessage, isApiError } from '@/api/client';
-import { keys, useAccount, useAudit, useBilling, useDevices, useInvitations, useMembers, useMembership } from '@/api/queries';
+import { keys, useAccount, useEmailPrefs, useAudit, useBilling, useDevices, useInvitations, useMembers, useMembership } from '@/api/queries';
 import type { Billing, Device, Organization, Role } from '@/api/types';
 import { useOrgContext } from '@/hooks/useOrgContext';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
@@ -889,6 +889,57 @@ export function DataSettingsPage() {
 // ===========================================================================
 // CUENTA
 // ===========================================================================
+const EMAIL_PREF_OPTIONS: { key: 'trial' | 'alerts' | 'summary' | 'reminders'; label: string; description: string }[] = [
+  { key: 'trial', label: 'Ciclo de la prueba gratuita', description: 'Bienvenida, cómo empezar, resumen de tu primera semana y aviso de fin de prueba.' },
+  { key: 'alerts', label: 'Alertas de registros', description: 'Un registro fuera de rango sin acción correctora, una incidencia abierta más de 24 horas o una firma sin verificar. Como mucho un email por local y hora.' },
+  { key: 'summary', label: 'Resumen mensual', description: 'Cumplimiento, alertas y enlace al informe del mes de tus locales de pago.' },
+  { key: 'reminders', label: 'Recordatorios', description: 'Registros pendientes de hoy y revisión semanal pendiente (para todos tus locales).' },
+];
+
+/** 2E.4: emails no esenciales por persona. Los de cuenta y seguridad no se pueden desactivar. */
+function EmailPreferencesCard() {
+  const q = useEmailPrefs();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const set = async (key: string, value: boolean) => {
+    setBusy(key);
+    setError(null);
+    try {
+      const r = await api.patch<{ preferences: unknown }>('/api/account/email-preferences', { [key]: value });
+      qc.setQueryData(['email-prefs'], r.preferences);
+      toast.show(value ? 'Activado' : 'Desactivado');
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <Card data-testid="email-prefs">
+      <SectionTitle>Emails que recibes</SectionTitle>
+      <p className="mb-2 text-sm text-ink-muted">Elige qué avisos quieres recibir. Los emails de cuenta y seguridad (confirmación, contraseña, cambio de email, invitaciones) no se pueden desactivar.</p>
+      {q.isPending ? (
+        <Skeleton className="h-40" />
+      ) : q.isError ? (
+        <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+      ) : (
+        <div className="divide-y divide-line">
+          {EMAIL_PREF_OPTIONS.map((o) => (
+            <Switch key={o.key} label={o.label} description={o.description} checked={q.data[o.key]} disabled={busy === o.key} onChange={(v) => void set(o.key, v)} />
+          ))}
+        </div>
+      )}
+      {error ? (
+        <Callout tone="bad" className="mt-3" live="assertive">
+          {error}
+        </Callout>
+      ) : null}
+    </Card>
+  );
+}
+
 export function AccountSettingsPage() {
   const account = useAccount();
   const qc = useQueryClient();
@@ -962,6 +1013,8 @@ export function AccountSettingsPage() {
             </Button>
           </form>
         </Card>
+
+        <EmailPreferencesCard />
 
         <Card>
           <SectionTitle>Cambiar email</SectionTitle>

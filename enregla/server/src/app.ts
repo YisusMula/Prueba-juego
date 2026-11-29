@@ -1,10 +1,10 @@
 import { customTemplateRoutes } from './modules/custom-templates/routes.js';
 import { verificationRoutes } from './modules/verifications/routes.js';
-import { existsSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyServerOptions } from 'fastify';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import { sql } from 'kysely';
@@ -32,6 +32,8 @@ import { reportRoutes } from './modules/reports/routes.js';
 import { billingRoutes, billingWebhookRoutes } from './modules/billing/routes.js';
 import { kioskRoutes } from './modules/kiosk/routes.js';
 import { auditRoutes } from './modules/orgs/audit.js';
+import { emailPrefsRoutes, emailPublicRoutes } from './modules/notifications/routes.js';
+import { firstStepsRoutes } from './modules/orgs/first-steps.js';
 import { enqueueEmail, processOutbox } from './lib/outbox.js';
 import type { Config } from './config.js';
 
@@ -71,6 +73,36 @@ const SERVER_ROOT = fileURLToPath(new URL('..', import.meta.url));
 function resolveWebDist(deps: AppDeps): string | null {
   const dir = deps.config.webDistDir ? path.resolve(deps.config.webDistDir) : path.resolve(SERVER_ROOT, '..', 'web', 'dist');
   return existsSync(path.join(dir, 'index.html')) ? dir : null;
+}
+
+/** Demo compilada (`npm run build:demo` → web/dist-demo): se sirve bajo /demo/ si existe. */
+function resolveDemoDist(deps: AppDeps): string | null {
+  const dir = deps.config.demoDistDir ? path.resolve(deps.config.demoDistDir) : path.resolve(SERVER_ROOT, '..', 'web', 'dist-demo');
+  return existsSync(path.join(dir, 'index.html')) ? dir : null;
+}
+
+const DEMO_TYPES: Record<string, string> = {
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf',
+  '.json': 'application/json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+/**
+ * El index.html de la demo está en formato de fragmento (empieza por <title>; sin doctype, html, head ni
+ * body: así lo exige el Artifact). Para servirlo como página se envuelve en un documento completo, con
+ * `noindex`. La demo es 100 % de navegador (sin /api) y funciona bajo la CSP estricta del servidor.
+ */
+export function demoDocument(fragment: string): string {
+  const cut = fragment.indexOf('<div id="root">');
+  const head = cut >= 0 ? fragment.slice(0, cut) : fragment;
+  const body = cut >= 0 ? fragment.slice(cut) : '';
+  return `<!doctype html>\n<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex, nofollow">\n${head}</head><body>\n${body}</body></html>\n`;
 }
 
 const requireFromHere = createRequire(import.meta.url);
@@ -264,6 +296,8 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
   // API
   await app.register(authRoutes, { prefix: '/api/auth' });
   await app.register(accountRoutes, { prefix: '/api/account' });
+  await app.register(emailPrefsRoutes, { prefix: '/api/account/email-preferences' });
+  await app.register(emailPublicRoutes, { prefix: '/api/email' });
   await app.register(invitationPublicRoutes, { prefix: '/api/invitations' });
   await app.register(orgRootRoutes, { prefix: '/api/orgs' });
   await app.register(
@@ -283,6 +317,7 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
       await scope.register(reportRoutes, { prefix: '/reports' });
       await scope.register(customTemplateRoutes, { prefix: '/custom-templates' });
       await scope.register(verificationRoutes, { prefix: '/verifications' });
+      await scope.register(firstStepsRoutes, { prefix: '/first-steps' });
       await scope.register(billingRoutes, { prefix: '/billing' });
     },
     { prefix: '/api/orgs/:orgId' },
@@ -305,6 +340,30 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
     });
   }
 
+  // Demo en la propia web (2F.1): solo si está compilada. Misma CSP, noindex en cabecera y en el HTML.
+  const demoDist = resolveDemoDist(deps);
+  if (demoDist) {
+    const demoHtml = demoDocument(readFileSync(path.join(demoDist, 'index.html'), 'utf8'));
+    const serveDemo = (req: { url: string; params: unknown }, reply: FastifyReply) => {
+      const pathname = req.url.split('?')[0]!;
+      // Sin barra final, las rutas relativas de la demo apuntarían a la raíz del sitio.
+      if (pathname === '/demo') return reply.redirect('/demo/', 301);
+      const rel = (req.params as { '*'?: string })['*'] ?? '';
+      if (rel === '' || rel === 'index.html') return reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(demoHtml);
+      const file = path.resolve(demoDist, rel);
+      const ext = path.extname(file).toLowerCase();
+      if (rel.includes('\0') || !file.startsWith(demoDist + path.sep) || !DEMO_TYPES[ext] || !existsSync(file) || !statSync(file).isFile()) {
+        return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Ruta no encontrada' } });
+      }
+      return reply
+        .header('Cache-Control', rel.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache')
+        .type(DEMO_TYPES[ext]!)
+        .send(createReadStream(file));
+    };
+    app.get('/demo', serveDemo);
+    app.get('/demo/*', serveDemo);
+  }
+
   // X-Robots-Tag por lista blanca: solo la portada y las páginas legales exactas se indexan.
   app.addHook('onSend', async (req, reply, payload) => {
     if (!isIndexablePath(req.url)) reply.header('X-Robots-Tag', 'noindex, nofollow');
@@ -318,7 +377,9 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
     // fuera de /api es una ruta de la SPA y recibe index.html, sea cual sea la cabecera Accept.
     const lastSegment = pathname.slice(pathname.lastIndexOf('/') + 1);
     const looksLikeFile = /\.[A-Za-z0-9]{1,8}$/.test(lastSegment);
-    if (!isApi && webDist && !looksLikeFile && (req.method === 'GET' || req.method === 'HEAD')) {
+    // /demo/ no es una ruta de la SPA: sin demo compilada, 404 (no la portada).
+    const isDemo = pathname === '/demo' || pathname.startsWith('/demo/');
+    if (!isApi && !isDemo && webDist && !looksLikeFile && (req.method === 'GET' || req.method === 'HEAD')) {
       reply.header('Cache-Control', 'no-cache');
       return reply.sendFile('index.html');
     }

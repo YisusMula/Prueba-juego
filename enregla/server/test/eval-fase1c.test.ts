@@ -617,8 +617,10 @@ describe.skipIf(!ADMIN_URL || !APP_URL || !PG_TOOLS)('R1 / R10 restauración (ba
           'schema_migrations', 'enregla_owner_settings', 'enregla_org_subscriptions',
           // Fase 2: verificaciones (inmutables), plantillas personalizadas (se desactivan) y su historial.
           'responsible_verifications', 'custom_record_templates', 'custom_template_config_history',
+          // Bloque C (0016): marcas de «ya avisado» (solo leer y añadir).
+          'lifecycle_emails', 'alert_marks',
         ];
-        for (const t of ['responsible_verifications', 'custom_record_templates', 'custom_template_config_history']) expect(tables, t).toContain(t);
+        for (const t of ['responsible_verifications', 'custom_record_templates', 'custom_template_config_history', 'lifecycle_emails', 'alert_marks']) expect(tables, t).toContain(t);
         for (const t of tables) {
           expect(await priv(backupRole, t, 'INSERT'), `${backupRole} INSERT ${t}`).toBe(false);
           expect(await priv(backupRole, t, 'SELECT'), `${backupRole} SELECT ${t}`).toBe(true);
@@ -626,6 +628,10 @@ describe.skipIf(!ADMIN_URL || !APP_URL || !PG_TOOLS)('R1 / R10 restauración (ba
           expect(await priv(appRole, t, 'DELETE'), `${appRole} DELETE ${t}`).toBe(!appNoDelete.includes(t));
           expect(await priv(appRole, t, 'SELECT'), `${appRole} SELECT ${t}`).toBe(t !== 'enregla_org_subscriptions');
           expect(await priv('public', t, 'SELECT'), `PUBLIC SELECT ${t}`).toBe(false);
+        }
+        for (const t of ['lifecycle_emails', 'alert_marks']) {
+          expect(await priv(appRole, t, 'INSERT'), t).toBe(true);
+          expect(await priv(appRole, t, 'UPDATE'), t).toBe(false);
         }
         expect(await priv(appRole, 'records', 'UPDATE')).toBe(false);
         expect(await priv(appRole, 'audit_events', 'UPDATE')).toBe(false);

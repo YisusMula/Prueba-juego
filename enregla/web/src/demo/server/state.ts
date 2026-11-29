@@ -6,7 +6,7 @@
 import type { VerificationSnapshot } from '@/api/types';
 import type { AllergenMap, BusinessType, CleaningItem, CustomFrequency, CustomKind, EquipmentType, Frequency, RecordType, ReferenceValues, Role } from '@/api/types';
 
-export type DUser = { id: string; email: string; name: string; password: string; createdAt: number; trialEndsAt: number };
+export type DUser = { id: string; email: string; name: string; password: string; createdAt: number; trialEndsAt: number; mailPrefs?: { trial: boolean; alerts: boolean; summary: boolean; reminders: boolean } };
 export type DOrg = {
   id: string;
   name: string;
@@ -32,7 +32,7 @@ export type DOrg = {
   referenceValues?: Partial<ReferenceValues> | null;
   createdAt: number;
 };
-export type DMembership = { orgId: string; userId: string; role: Role; dailyReminder: boolean; weeklyReviewReminder?: boolean; createdAt: number };
+export type DMembership = { orgId: string; userId: string; role: Role; dailyReminder: boolean; weeklyReviewReminder?: boolean; firstStepsHidden?: boolean; createdAt: number };
 /** `name`: nombre vigente en ese tramo (H-M2; los tramos antiguos no lo tienen y usan el actual). */
 export type TemplateState = { validFrom: number; frequency: CustomFrequency; timesPerDay: number; weekday: number | null; monthDay: number | null; active: boolean; name?: string };
 export type DTemplate = {

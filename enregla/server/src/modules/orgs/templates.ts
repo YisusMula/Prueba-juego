@@ -96,7 +96,8 @@ const MONTHLY: CleaningPlanTemplate = {
 
 export const TEMPLATES: Record<BusinessType, { equipment: EquipmentTemplate[]; cleaning: CleaningPlanTemplate[] }> = {
   bar: {
-    equipment: [fridge('Cámara frigorífica'), fridge('Vitrina de tapas', 'vitrina', 2), freezer('Congelador'), fryer('Freidora')],
+    // Vocabulario del local (2D.3): en un bar es «Nevera», no «Cámara frigorífica».
+    equipment: [fridge('Nevera'), fridge('Vitrina de tapas', 'vitrina', 2), freezer('Congelador'), fryer('Freidora')],
     cleaning: [DAILY_BAR, DAILY_KITCHEN, WEEKLY, MONTHLY],
   },
   restaurante: {
@@ -110,7 +111,7 @@ export const TEMPLATES: Record<BusinessType, { equipment: EquipmentTemplate[]; c
     cleaning: [DAILY_KITCHEN, WEEKLY, MONTHLY],
   },
   cafeteria: {
-    equipment: [fridge('Vitrina de bollería y tartas', 'vitrina', 2), fridge('Frigorífico'), freezer('Congelador')],
+    equipment: [fridge('Vitrina de bollería y tartas', 'vitrina', 2), fridge('Nevera'), freezer('Congelador')],
     cleaning: [DAILY_BAR, WEEKLY, MONTHLY],
   },
   obrador: {
