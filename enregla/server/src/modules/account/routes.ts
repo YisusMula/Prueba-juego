@@ -5,7 +5,7 @@ import { parse } from '../../http/validation.js';
 import { requireUser } from '../../http/guards.js';
 import { AppError, badRequest, conflict } from '../../lib/errors.js';
 import { enforce } from '../../lib/rate-limit.js';
-import { checkPasswordPolicy, hashSecret, verifySecret } from '../../lib/password.js';
+import { checkPasswordPolicy, hashSecret, verifyAccountPassword } from '../../lib/password.js';
 import { audit, pseudonymizeUserAudit } from '../../lib/audit.js';
 import { emails, mailCtxFrom } from '../../lib/emails.js';
 import { subscriptionView } from '../billing/status.js';
@@ -21,7 +21,7 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
   async function checkPassword(userId: string, password: string, ip: string): Promise<{ id: string; email: string; name: string }> {
     await enforce(rateLimiter, `sensitive:user:${userId}`, config.rateLimits.sensitiveUser);
     const user = await db.selectFrom('users').select(['id', 'email', 'name', 'password_hash']).where('id', '=', userId).executeTakeFirstOrThrow();
-    if (!(await verifySecret(user.password_hash, password))) {
+    if (!(await verifyAccountPassword(user.password_hash, password))) {
       await audit(db, { event: 'auth.login_failed', userId, ip, metadata: { reason: 'reauth' } });
       throw new AppError(401, 'INVALID_CREDENTIALS', 'La contraseña no es correcta');
     }

@@ -748,6 +748,7 @@ export const AUDIT_EVENT_LABELS: Record<string, string> = {
   'auth.password_changed': 'Contraseña cambiada',
   'auth.password_reset_requested': 'Recuperación de contraseña solicitada',
   'auth.password_reset': 'Contraseña restablecida',
+  'auth.password_set': 'Contraseña creada tras confirmar el email en otro navegador',
   'auth.email_change_requested': 'Cambio de email solicitado',
   'auth.email_changed': 'Email cambiado',
   'account.deleted': 'Cuenta eliminada',

@@ -8,7 +8,7 @@ import { AppError, conflict, notFound } from '../../lib/errors.js';
 import { emails, mailCtxFrom } from '../../lib/emails.js';
 import { formatDateEs, localDate } from '../../lib/dates.js';
 import { enforce } from '../../lib/rate-limit.js';
-import { verifySecret } from '../../lib/password.js';
+import { verifyAccountPassword } from '../../lib/password.js';
 import { audit } from '../../lib/audit.js';
 import { randomToken } from '../../lib/crypto.js';
 import { json } from '../../db/index.js';
@@ -187,7 +187,7 @@ export async function orgRoutes(app: FastifyInstance): Promise<void> {
     const body = parse(S.passwordConfirmBody, req.body);
     await enforce(rateLimiter, `sensitive:user:${userId}`, config.rateLimits.sensitiveUser);
     const user = await db.selectFrom('users').select(['password_hash']).where('id', '=', userId).executeTakeFirstOrThrow();
-    if (!(await verifySecret(user.password_hash, body.password))) {
+    if (!(await verifyAccountPassword(user.password_hash, body.password))) {
       await audit(db, { event: 'auth.login_failed', userId, ip: req.ip, metadata: { reason: 'reauth' } });
       throw new AppError(401, 'INVALID_CREDENTIALS', 'La contraseña no es correcta');
     }

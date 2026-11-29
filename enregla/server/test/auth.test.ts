@@ -40,7 +40,7 @@ describe('registro y verificación de email', () => {
     const c = new Client(ctx.app);
     await c.post('/api/auth/register', { email: 'hash@example.com', password: PASSWORD, name: 'H' });
     const u = await ctx.deps.db.selectFrom('users').selectAll().where('email', '=', 'hash@example.com').executeTakeFirstOrThrow();
-    expect(u.password_hash.startsWith('$argon2id$')).toBe(true);
+    expect(u.password_hash!.startsWith('$argon2id$')).toBe(true);
     expect(u.password_hash).toContain('m=19456,t=2,p=1');
     const token = tokenFromMail(ctx.mailer);
     const rows = await ctx.deps.db.selectFrom('email_tokens').selectAll().execute();

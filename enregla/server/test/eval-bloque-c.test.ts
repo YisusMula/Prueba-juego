@@ -1,8 +1,8 @@
 /**
  * Correcciones de la evaluación del bloque C:
  *  - A1/A2: el enlace de verificación solo inicia sesión en el navegador en que se hizo el registro (cookie
- *    de registro ligada al enlace). En otro navegador confirma el email y pide la contraseña, sin tocar la
- *    sesión que hubiera. Incluye el escenario completo de la evaluación (apropiación previa de cuenta).
+ *    de registro ligada al enlace). En otro navegador confirma el email, sin tocar la sesión que hubiera, y
+ *    (segunda evaluación, N1) anula la contraseña: se crea en ese paso (ver eval-bloque-c-2.test.ts). Incluye el escenario completo de la evaluación (apropiación previa de cuenta).
  *  - B1: el token de baja (y cualquier otro token en la query) no llega a los logs.
  *  - B2: EMAIL_LINK_SECRET obligatoria en producción, independiente del PIN, con rotación (_PREVIOUS).
  *  - B3: reactivar con el enlace solo durante 15 minutos después de una baja hecha con ese enlace.
@@ -42,7 +42,7 @@ describe('A1/A2: la verificación solo inicia sesión en el navegador del regist
     const res = await register(c, 'cookie@example.com');
     const ck = res.cookies.find((x) => x.name === VERIFY_COOKIE)!;
     expect(ck).toBeTruthy();
-    expect(ck).toMatchObject({ path: '/', httpOnly: true, secure: true, sameSite: 'Strict', maxAge: 86_400 });
+    expect(ck).toMatchObject({ path: '/', httpOnly: true, secure: true, sameSite: 'Strict', maxAge: 7200 });
     expect(ck.value).toMatch(/^[A-Za-z0-9_-]{43}$/);
     const tok = await db().selectFrom('email_tokens').select(['browser_binding_hash', 'token_hash']).where('purpose', '=', 'verify_email').executeTakeFirstOrThrow();
     // En la base de datos solo el hash (nunca el valor de la cookie).
@@ -67,15 +67,15 @@ describe('A1/A2: la verificación solo inicia sesión en el navegador del regist
     const other = new Client(ctx.app);
     const res = await other.post('/api/auth/verify-email', { token: tokenFromMail(ctx.mailer, 'otro@example.com') });
     expect(res.statusCode).toBe(200);
-    expect(json(res)).toEqual({ message: 'Email confirmado. Entra con la contraseña que elegiste al registrarte.', signedIn: false, replacedSession: false });
+    expect(json(res)).toMatchObject({ message: 'Email confirmado. Por seguridad, crea tu contraseña para entrar.', signedIn: false, replacedSession: false, passwordSetupRequired: true });
     expect(res.headers['set-cookie']).toBeUndefined();
     const u = await userByEmail('otro@example.com');
     expect(u.email_verified_at).not.toBeNull();
     expect(await sessionsOf(u.id)).toBe(0);
     expect((await other.get('/api/account')).statusCode).toBe(401);
-    expect((await audits('auth.email_verified'))[0]!.metadata).toEqual({ signedIn: false, browser: 'other' });
-    // La contraseña elegida en el registro sigue siendo la que vale.
-    expect((await other.post('/api/auth/login', { email: 'otro@example.com', password: PASSWORD })).statusCode).toBe(200);
+    expect((await audits('auth.email_verified'))[0]!.metadata).toEqual({ signedIn: false, browser: 'other', passwordCleared: true });
+    // N1 (segunda evaluación): la contraseña elegida en el registro ya NO vale (eval-bloque-c-2.test.ts).
+    expect((await other.post('/api/auth/login', { email: 'otro@example.com', password: PASSWORD })).statusCode).toBe(401);
   });
 
   it('A2: un navegador con la sesión de A que abre el enlace de B sigue con la sesión de A (no se cierra ni se cambia)', async () => {
@@ -107,7 +107,12 @@ describe('A1/A2: la verificación solo inicia sesión en el navegador del regist
       expect(r.statusCode).toBe(200);
       expect(r.headers['set-cookie']).toBeUndefined();
     }
-    expect(withOther.body).toBe(withBad.body);
+    // Misma forma y mismo mensaje (cambian solo el token de creación y el email de la cuenta, N1).
+    const shape = (r: typeof withOther) => {
+      const { passwordSetupToken, email, ...rest } = json(r);
+      return { ...rest, token: typeof passwordSetupToken, email: typeof email };
+    };
+    expect(shape(withOther)).toEqual(shape(withBad));
     // La cookie de x sigue en su navegador (no se borra con un enlace que no es suyo).
     expect(x.cookies.has(VERIFY_COOKIE)).toBe(true);
     expect(await db().selectFrom('sessions').selectAll().execute()).toHaveLength(0);
@@ -141,26 +146,23 @@ describe('A1/A2: la verificación solo inicia sesión en el navegador del regist
     expect(json(await c.post('/api/auth/verify-email', { token: tokenFromMail(ctx.mailer, 'reenvio@example.com') }))).toMatchObject({ signedIn: true });
   });
 
-  it('escenario de la evaluación (a): el atacante registra el email de la víctima; la víctima abre el enlace y no entra; restablece y el atacante pierde la cuenta', async () => {
+  it('escenario de la evaluación (a): el atacante registra el email de la víctima; la víctima abre el enlace, crea su contraseña y el atacante nunca entra', async () => {
     const victim = 'victima-a@example.com';
     const attacker = new Client(ctx.app);
     await register(attacker, victim, 'Otra-Clave-Ajena-55z', 'Víctima');
     // La víctima abre el enlace en su navegador (sin la cookie del atacante).
     const browser = new Client(ctx.app);
     const v = await browser.post('/api/auth/verify-email', { token: tokenFromMail(ctx.mailer, victim) });
-    expect(json(v)).toMatchObject({ signedIn: false });
+    expect(json(v)).toMatchObject({ signedIn: false, passwordSetupRequired: true });
     expect((await browser.get('/api/account')).statusCode).toBe(401);
-    // No hay sesión que el atacante pueda leer después y no puede crear el local en su nombre.
     expect((await browser.post('/api/orgs', { name: 'Bar de la Víctima', businessType: 'bar' })).statusCode).toBe(401);
-    // La web le ofrece restablecer la contraseña: lo hace.
-    await browser.post('/api/auth/password-reset/request', { email: victim });
-    const reset = await browser.post('/api/auth/password-reset/confirm', { token: tokenFromMail(ctx.mailer, victim), password: 'Mi-Clave-Secreta-77x' });
-    expect(reset.statusCode).toBe(200);
-    // El atacante ya no entra con su contraseña; la víctima sí con la suya.
+    // N1: el atacante ya no entra con la contraseña que eligió, ni antes ni después de que la víctima cree la suya.
     expect((await new Client(ctx.app).post('/api/auth/login', { email: victim, password: 'Otra-Clave-Ajena-55z' })).statusCode).toBe(401);
-    const me = new Client(ctx.app);
-    expect((await me.post('/api/auth/login', { email: victim, password: 'Mi-Clave-Secreta-77x' })).statusCode).toBe(200);
-    expect((await me.post('/api/orgs', { name: 'Bar de la Víctima', businessType: 'bar' })).statusCode).toBe(201);
+    const set = await browser.post('/api/auth/password-setup', { token: json(v).passwordSetupToken, password: 'Mi-Clave-Secreta-77x' });
+    expect(set.statusCode).toBe(200);
+    expect((await browser.post('/api/orgs', { name: 'Bar de la Víctima', businessType: 'bar' })).statusCode).toBe(201);
+    expect((await new Client(ctx.app).post('/api/auth/login', { email: victim, password: 'Otra-Clave-Ajena-55z' })).statusCode).toBe(401);
+    expect((await new Client(ctx.app).post('/api/auth/login', { email: victim, password: 'Mi-Clave-Secreta-77x' })).statusCode).toBe(200);
     // La cookie de registro del atacante no le sirve de nada: el enlace ya está usado y no hay otro.
     expect((await attacker.get('/api/account')).statusCode).toBe(401);
     expect(await db().selectFrom('email_tokens').selectAll().where('used_at', 'is', null).execute()).toHaveLength(0);
@@ -173,19 +175,19 @@ describe('A1/A2: la verificación solo inicia sesión en el navegador del regist
     const browser = new Client(ctx.app);
     await register(browser, victim, 'Mi-Clave-Secreta-77x', 'Víctima real');
     const mail = ctx.mailer.outbox.filter((m) => m.to === victim).at(-1)!;
-    expect(mail.text).toMatch(/se mantiene la contraseña elegida en ese primer registro/);
+    expect(mail.text).toMatch(/te pediremos que crees una contraseña nueva: la elegida en ese primer registro deja de valer/);
     // Abre el enlace en el MISMO navegador en que se registró: aun así no entra (registro repetido, no ligado).
     const v = await browser.post('/api/auth/verify-email', { token: tokenFromMail(ctx.mailer, victim) });
-    expect(json(v)).toMatchObject({ signedIn: false });
+    expect(json(v)).toMatchObject({ signedIn: false, passwordSetupRequired: true });
     expect((await browser.get('/api/account')).statusCode).toBe(401);
     expect((await browser.post('/api/orgs', { name: 'Bar de la Víctima', businessType: 'bar' })).statusCode).toBe(401);
-    // Con su contraseña no entra (la de la cuenta es la del primer registro) y restablece.
+    // Ninguna de las dos contraseñas vale hasta que crea la suya.
     expect((await browser.post('/api/auth/login', { email: victim, password: 'Mi-Clave-Secreta-77x' })).statusCode).toBe(401);
-    await browser.post('/api/auth/password-reset/request', { email: victim });
-    expect((await browser.post('/api/auth/password-reset/confirm', { token: tokenFromMail(ctx.mailer, victim), password: 'Mi-Clave-Secreta-77x' })).statusCode).toBe(200);
+    expect((await new Client(ctx.app).post('/api/auth/login', { email: victim, password: 'Otra-Clave-Ajena-55z' })).statusCode).toBe(401);
+    expect((await browser.post('/api/auth/password-setup', { token: json(v).passwordSetupToken, password: 'Mi-Clave-Secreta-77x' })).statusCode).toBe(200);
     expect((await new Client(ctx.app).post('/api/auth/login', { email: victim, password: 'Otra-Clave-Ajena-55z' })).statusCode).toBe(401);
     expect((await new Client(ctx.app).post('/api/auth/login', { email: victim, password: 'Mi-Clave-Secreta-77x' })).statusCode).toBe(200);
-    expect(await sessionsOf((await userByEmail(victim)).id)).toBe(1);
+    expect(await sessionsOf((await userByEmail(victim)).id)).toBe(2);
   });
 });
 

@@ -120,6 +120,13 @@ export function LoginPage() {
             <Callout tone="warn" live="assertive" title="Confirma tu email para entrar">
               Te hemos vuelto a enviar el enlace de confirmación. Revisa tu bandeja de entrada (y la carpeta de spam).
             </Callout>
+          ) : error.code === 'INVALID_CREDENTIALS' ? (
+            <Callout tone="bad" live="assertive">
+              {errorMessage(error)}.{' '}
+              <Link to="/recuperar-contrasena" className={linkClass} data-testid="login-offer-reset">
+                ¿No recuerdas la contraseña o no tienes una? Restablécela
+              </Link>
+            </Callout>
           ) : (
             <Callout tone="bad" live="assertive">
               {errorMessage(error)}
@@ -357,20 +364,107 @@ function TokenActionPage({
   );
 }
 
-type VerifyResult = { message: string; signedIn?: boolean; replacedSession?: boolean; user?: { name: string } };
+type VerifyResult = {
+  message: string;
+  signedIn?: boolean;
+  replacedSession?: boolean;
+  user?: { name: string };
+  /** N1: verificación fuera del navegador del registro: la contraseña se anuló y se crea en este paso. */
+  passwordSetupRequired?: boolean;
+  passwordSetupToken?: string | null;
+  email?: string;
+};
 
 /**
- * 2D.1 + A1/A2: el enlace de verificación confirma el email. Inicia sesión SOLO si se abre en el mismo
- * navegador en que se hizo el registro (el servidor lo sabe por una cookie de registro HttpOnly): entonces
- * se entra directamente (y, si este navegador tenía la sesión de otra cuenta, el servidor la cierra y aquí se
- * avisa). En otro navegador o dispositivo el email queda confirmado pero hay que entrar con la contraseña,
- * con un enlace visible a restablecerla (por si el registro no lo hizo esta persona).
+ * N1: crear la contraseña justo después de confirmar el email fuera del navegador del registro. La contraseña
+ * del registro la eligió quien lo hizo (que puede no ser el dueño del buzón), así que el servidor la anuló al
+ * confirmar; el token de un solo uso (30 min) solo vive en memoria. Se enseña la cuenta para que nadie cree la
+ * contraseña de una cuenta ajena sin darse cuenta. Al crearla, se entra.
+ */
+function CreatePasswordStep({ setupToken, email }: { setupToken: string; email: string }) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [expired, setExpired] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const onSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const problem = passwordProblem(password, email);
+    if (problem) return setError(problem);
+    setError(null);
+    setLoading(true);
+    try {
+      await api.post('/api/auth/password-setup', { token: setupToken, password }, { silentAuth: true });
+      storage.setSessionHint(true);
+      announceSession('login');
+      qc.clear();
+      await qc.invalidateQueries({ queryKey: keys.account });
+      navigate('/app', { replace: true });
+    } catch (err) {
+      if (isApiError(err) && err.code === 'INVALID_TOKEN') setExpired(true);
+      else if (isApiError(err) && err.details.length) setError(err.details[0]!.message);
+      else setError(errorMessage(err));
+      setLoading(false);
+    }
+  };
+  if (expired) {
+    return (
+      <div className="space-y-5" data-testid="verify-setup-expired">
+        <Callout tone="warn" title="Este paso ha caducado" live="assertive">
+          Tu email ya está confirmado. Para entrar, pide un enlace y crea la contraseña desde tu correo.
+        </Callout>
+        <LinkButton to="/recuperar-contrasena" size="lg" block>
+          Crear contraseña con un enlace
+        </LinkButton>
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-5" data-testid="verify-create-password">
+      <Callout tone="ok" title="Email confirmado" live="polite">
+        Por seguridad, crea tu contraseña para entrar.
+      </Callout>
+      <p className="text-base text-ink-muted">
+        Cuenta: <strong className="break-all font-semibold text-ink">{email}</strong>
+      </p>
+      <form onSubmit={onSubmit} noValidate className="space-y-4">
+        <input type="email" name="email" autoComplete="username" value={email} readOnly hidden />
+        <Field label="Crea tu contraseña" error={error}>
+          <PasswordInput autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} maxLength={128} />
+        </Field>
+        <PasswordMeter password={password} email={email} />
+        <Button type="submit" size="lg" block loading={loading}>
+          Crear contraseña y entrar
+        </Button>
+      </form>
+      <p className="text-sm text-ink-muted">
+        La contraseña que se escribió al registrar esta cuenta ya no vale: así nadie más que quien recibe este email puede entrar.
+      </p>
+    </div>
+  );
+}
+
+/**
+ * 2D.1 + A1/A2 + N1: el enlace de verificación confirma el email. Inicia sesión SOLO si se abre en el mismo
+ * navegador en que se hizo el registro, en las 2 horas siguientes (el servidor lo sabe por una cookie de
+ * registro HttpOnly): entonces se entra directamente (y, si este navegador tenía la sesión de otra cuenta, el
+ * servidor la cierra y aquí se avisa). En otro navegador o dispositivo el email queda confirmado, el servidor
+ * anula la contraseña del registro y aquí se crea una nueva (que inicia sesión), sin tocar antes la sesión
+ * que hubiera en este navegador.
  */
 export function VerifyEmailPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const token = useHashTokenOnce();
-  const [state, setState] = useState<{ status: 'loading' | 'ok' | 'error'; message?: string; replaced?: boolean; signedIn?: boolean }>({
+  const [state, setState] = useState<{
+    status: 'loading' | 'ok' | 'error';
+    message?: string;
+    replaced?: boolean;
+    signedIn?: boolean;
+    setupToken?: string;
+    email?: string;
+  }>({
     status: token ? 'loading' : 'error',
     message: token ? undefined : 'Este enlace está incompleto. Ábrelo de nuevo desde el email, sin cortarlo.',
   });
@@ -379,7 +473,7 @@ export function VerifyEmailPage() {
     postOnce<VerifyResult>('/api/auth/verify-email', token).then(
       async (r) => {
         // Sin sesión nueva: la que hubiera en este navegador sigue igual (no se anuncia nada a otras pestañas).
-        if (!r.signedIn) return setState({ status: 'ok', signedIn: false });
+        if (!r.signedIn) return setState({ status: 'ok', signedIn: false, setupToken: r.passwordSetupToken ?? undefined, email: r.email });
         storage.setSessionHint(true);
         // H1: las demás pestañas vuelven a preguntar quién tiene la sesión (puede ser otra cuenta).
         announceSession('login');
@@ -407,19 +501,16 @@ export function VerifyEmailPage() {
             Continuar
           </LinkButton>
         </div>
+      ) : state.status === 'ok' && state.setupToken && state.email ? (
+        <CreatePasswordStep setupToken={state.setupToken} email={state.email} />
       ) : state.status === 'ok' ? (
         <div className="space-y-5" data-testid="verify-signed-out">
           <Callout tone="ok" title="Email confirmado" live="polite">
-            Entra con la contraseña que elegiste al registrarte.
+            Por seguridad, crea tu contraseña para entrar: te enviaremos un enlace a tu correo.
           </Callout>
-          <LinkButton to="/entrar?next=%2Fapp" size="lg" block>
-            Entrar
+          <LinkButton to="/recuperar-contrasena" size="lg" block>
+            Crear contraseña
           </LinkButton>
-          <p className="text-base">
-            <Link to="/recuperar-contrasena" className={linkClass}>
-              ¿No te registraste tú, o no recuerdas la contraseña? Restablécela
-            </Link>
-          </p>
         </div>
       ) : (
         <div className="space-y-5">

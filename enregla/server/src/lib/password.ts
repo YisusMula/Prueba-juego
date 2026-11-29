@@ -25,5 +25,14 @@ export function getDummyHash(): Promise<string> {
   return dummyHash;
 }
 
+/**
+ * Comprueba la contraseña de una cuenta (o de una cuenta inexistente: `undefined`). Una cuenta sin contraseña
+ * (`null`, N1) nunca coincide; en todos los casos se calcula un argon2 completo (mismo tiempo).
+ */
+export async function verifyAccountPassword(hashed: string | null | undefined, secret: string): Promise<boolean> {
+  const ok = await verifySecret(hashed ?? (await getDummyHash()), secret);
+  return ok && hashed != null;
+}
+
 /** La política (compartida con el frontend) vive en schemas/password-policy.ts. */
 export { checkPasswordPolicy } from '../schemas/password-policy.js';

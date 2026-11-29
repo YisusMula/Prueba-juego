@@ -95,8 +95,7 @@ export const emails = {
         `Confirma tu dirección de email para activar tu cuenta en ${ctx.appName}. El enlace caduca en 24 horas.`,
         ...(opts.pendingAccount
           ? [
-              'Ya había un registro pendiente de confirmar con este email; se mantiene la contraseña elegida en ese primer registro.',
-              `Si no lo creaste tú o no recuerdas esa contraseña, no lo confirmes: restablece la contraseña en ${ctx.appOrigin}/recuperar-contrasena`,
+              'Ya había un registro pendiente de confirmar con este email. Por seguridad, al confirmarlo te pediremos que crees una contraseña nueva: la elegida en ese primer registro deja de valer.',
             ]
           : []),
       ],

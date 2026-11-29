@@ -114,7 +114,7 @@ Los emails apuntan a rutas de la SPA con el token **en el fragmento** (`#token=.
 
 | Ruta de la SPA | Acción |
 |---|---|
-| `/verificar-email#token=…` | `POST /api/auth/verify-email` |
+| `/verificar-email#token=…` | `POST /api/auth/verify-email`; fuera del navegador del registro, formulario «crea tu contraseña» → `POST /api/auth/password-setup` (§31.1) |
 | `/restablecer-contrasena#token=…` | formulario de nueva contraseña → `POST /api/auth/password-reset/confirm` |
 | `/confirmar-email#token=…` | `POST /api/auth/email-change/confirm` |
 | `/invitacion#token=…` | `POST /api/invitations/preview`; tras login/registro, `POST /api/invitations/accept` |
@@ -138,7 +138,7 @@ Todas las respuestas 429 llevan `Retry-After` (segundos) y un `error.message` en
 | Emails de verificación por cuenta (registro, reenvío, login sin verificar) | 3 / hora; el exceso se ignora en silencio (sigue respondiendo 202) |
 | Recuperación de contraseña por IP | 10 / hora |
 | Recuperación por cuenta | 3 / hora (el exceso se ignora en silencio: sigue respondiendo 202) |
-| Verificación de tokens (verify, reset confirm, email-change, invitaciones) por IP | 30 / 15 min |
+| Verificación de tokens (verify, password-setup, reset confirm, email-change, invitaciones) por IP | 30 / 15 min |
 | Reautenticación (cambiar contraseña/email, borrar cuenta/local) por usuario | 10 / 15 min |
 | Carta pública por IP | 120 / min |
 | Kiosko por dispositivo | 600 / min; **PIN erróneos 20 / 15 min** (todas las personas; solo cuentan los fallos y un PIN correcto siempre entra, §22) |
@@ -206,15 +206,19 @@ La cuenta y el email se crean justo después de responder (la respuesta no esper
 Errores: 400 `VALIDATION_ERROR`, 429.
 
 ### POST `/api/auth/verify-email`
-Cuerpo: `{ token: string }` → `200 { "message": "Email confirmado.", "user": User, "signedIn": true, "replacedSession": boolean }` **y inicia sesión** (cookie de sesión, §29.1).
+Cuerpo: `{ token: string }` → en el navegador del registro (en sus 2 primeras horas), `200 { "message": "Email confirmado.", "user": User, "signedIn": true, "replacedSession": boolean }` **y inicia sesión** (cookie de sesión, §29.1). En cualquier otro caso confirma el email, **anula la contraseña** y devuelve un token para crearla (§30.1 y §31.1).
 Errores: 400 `INVALID_TOKEN` (caducado, ya usado o inventado), 429.
+
+### POST `/api/auth/password-setup` (NUEVO, §31.1)
+Cuerpo: `{ token: string; password: string }` (el `passwordSetupToken` de `verify-email`) → `200 { "message": "Contraseña creada.", "user": User, "signedIn": true }` **y inicia sesión**.
+Errores: 400 `INVALID_TOKEN`, 400 `VALIDATION_ERROR` (reglas de la contraseña, como el registro), 429.
 
 ### POST `/api/auth/resend-verification`
 Cuerpo: `{ email: string }` → `202 { "message": … }` (siempre).
 
 ### POST `/api/auth/login`
 Cuerpo: `{ email: string; password: string }` → `200 { "user": User }` + cookie de sesión (rota la sesión: cualquier sesión previa enviada en la petición se invalida).
-Errores: 401 `INVALID_CREDENTIALS` (mismo mensaje para email inexistente y contraseña mala), 403 `EMAIL_NOT_VERIFIED` (se reenvía el enlace), 429 `RATE_LIMITED`.
+Errores: 401 `INVALID_CREDENTIALS` (mismo mensaje para email inexistente, contraseña mala y cuenta **sin contraseña**, §31.1), 403 `EMAIL_NOT_VERIFIED` (se reenvía el enlace), 429 `RATE_LIMITED`.
 
 ### POST `/api/auth/logout`
 Sin cuerpo. `204`. Borra la sesión actual (si la hay) y la cookie.
@@ -795,7 +799,7 @@ Cuerpo: `{ email: string; password: string }` → `200 { ok: true, by: { name: s
 | Método | Ruta | Auth |
 |---|---|---|
 | GET | `/healthz`, `/readyz` | – |
-| POST | `/api/auth/register` · `/verify-email` · `/resend-verification` · `/login` · `/logout` · `/password-reset/request` · `/password-reset/confirm` · `/email-change/confirm` | – |
+| POST | `/api/auth/register` · `/verify-email` · `/password-setup` · `/resend-verification` · `/login` · `/logout` · `/password-reset/request` · `/password-reset/confirm` · `/email-change/confirm` | – |
 | POST | `/api/auth/logout-all` | sesión |
 | GET/PATCH | `/api/account/email-preferences` · `/api/orgs/{orgId}/first-steps` | sesión |
 | GET/POST | `/api/email/unsubscribe` · POST `/api/email/resubscribe` | token firmado (sin sesión ni CSRF) |
@@ -1152,7 +1156,7 @@ Si la hora observada del cierre es anterior al inicio, la base de datos lo marca
 ## 29. Fase 2, bloque C: activación, seguimiento por email y demo (migración `0016`)
 
 ### 29.1 Sesión al verificar el email (2D.1)
-> **Cambiado en §30.1 (migración `0017`):** la sesión solo se crea si el enlace se abre en el navegador en que se hizo el registro; en otro caso `signedIn: false`. Lo que sigue describe el caso «mismo navegador».
+> **Cambiado en §30.1 (migración `0017`) y §31.1 (migración `0018`):** la sesión solo se crea si el enlace se abre en el navegador en que se hizo el registro, en sus 2 primeras horas; en otro caso `signedIn: false`, se anula la contraseña y se crea una nueva en ese paso. Lo que sigue describe el caso «mismo navegador».
 
 `POST /api/auth/verify-email` consume el token (un solo uso, 24 h) y **crea la sesión** con la misma rotación y la misma cookie que `/login`:
 
@@ -1210,22 +1214,22 @@ Antes, abrir el enlace de verificación iniciaba sesión en cualquier navegador:
 **Cookie de registro.** `POST /api/auth/register` responde (siempre, con el mismo `202` y el mismo cuerpo) con:
 
 ```
-Set-Cookie: __Host-enregla_verify=<43 caracteres aleatorios>; Max-Age=86400; Path=/; HttpOnly; Secure; SameSite=Strict
+Set-Cookie: __Host-enregla_verify=<43 caracteres aleatorios>; Max-Age=7200; Path=/; HttpOnly; Secure; SameSite=Strict
 ```
 
-(`enregla_verify` sin `Secure` ni prefijo cuando `COOKIE_SECURE=false`, en desarrollo sobre http, con el mismo criterio que la cookie de sesión). En la base de datos solo se guarda su SHA-256, ligado al enlace de verificación (`email_tokens.browser_binding_hash`). La cookie se fija aunque el email ya tenga cuenta (la respuesta no revela si existía), pero **solo se liga** cuando ese registro crea la cuenta: en un registro repetido sobre una cuenta pendiente (la contraseña la eligió el primero) no se liga nada, y el enlace nuevo que se envía conserva la vinculación del primer registro (lo mismo con `resend-verification` y con el reenvío al intentar entrar sin verificar).
+(`enregla_verify` sin `Secure` ni prefijo cuando `COOKIE_SECURE=false`, en desarrollo sobre http, con el mismo criterio que la cookie de sesión). **Desde §31.3 dura 2 horas** (antes, 24 h como el enlace). En la base de datos solo se guarda su SHA-256, ligado al enlace de verificación (`email_tokens.browser_binding_hash`). La cookie se fija aunque el email ya tenga cuenta (la respuesta no revela si existía), pero **solo se liga** cuando ese registro crea la cuenta: en un registro repetido sobre una cuenta pendiente (la contraseña la eligió el primero) no se liga nada, y el enlace nuevo que se envía conserva la vinculación del primer registro (lo mismo con `resend-verification` y con el reenvío al intentar entrar sin verificar).
 
 **`POST /api/auth/verify-email`** (sin cambios en la petición). Siempre consume el token y confirma el email. Después:
 
 | Caso | Sesión | Respuesta `200` |
 |---|---|---|
 | La petición trae la cookie de registro y su hash es el ligado a este enlace (**mismo navegador**) | Se crea como hasta ahora (rotación; la de otra cuenta se cierra) y se **borra** la cookie de registro (un solo uso) | `{ message: 'Email confirmado.', user: User, signedIn: true, replacedSession: boolean }` |
-| Sin cookie, con otra cookie o con un enlace no ligado (**otro navegador u otro dispositivo**, enlace reenviado por otra persona, registro repetido) | **No** se crea **ni se cierra** ninguna sesión: la que hubiera en el navegador sigue igual | `{ message: 'Email confirmado. Entra con la contraseña que elegiste al registrarte.', signedIn: false, replacedSession: false }` (sin `user` y sin `Set-Cookie`) |
+| Sin cookie, con otra cookie o con un enlace no ligado (**otro navegador u otro dispositivo**, enlace reenviado por otra persona, registro repetido, vinculación de más de 2 h) | **No** se crea **ni se cierra** ninguna sesión en el navegador: la que hubiera sigue igual. **Desde §31.1:** se anula la contraseña de la cuenta y se cierran sus sesiones | `{ message: 'Email confirmado. Por seguridad, crea tu contraseña para entrar.', signedIn: false, replacedSession: false, passwordSetupRequired: true, passwordSetupToken: string, email: string }` (sin `user` y sin `Set-Cookie`; §31.1) |
 
-- La respuesta con `signedIn: false` es idéntica en todos esos casos (no dice si había cookie ni si el enlace estaba ligado), y la comparación del hash es en tiempo constante.
+- La respuesta con `signedIn: false` tiene la misma forma y el mismo mensaje en todos esos casos (no dice si había cookie ni si el enlace estaba ligado; solo cambian el token de un solo uso y el email de la cuenta), y la comparación del hash es en tiempo constante.
 - Token inválido, caducado o usado → `400 INVALID_TOKEN` (sin cambios). CSRF y límites, como antes.
-- La web, con `signedIn: false`, muestra «Email confirmado. Entra con la contraseña que elegiste al registrarte.», el botón **Entrar** (`/entrar?next=/app`) y el enlace visible **«¿No te registraste tú, o no recuerdas la contraseña? Restablécela»** (`/recuperar-contrasena`). Restablecer la contraseña ya anula las demás sesiones y enlaces de esa cuenta, así que si la cuenta la registró otra persona, se queda fuera.
-- **Auditoría.** `auth.email_verified` lleva `metadata: { signedIn: boolean, browser: 'same' | 'other', replacedSessionOf?: userId }`. Cuando se cierra la sesión de otra cuenta (solo puede pasar en el mismo navegador del registro), además se registra **`auth.session_replaced`** en la cuenta cuya sesión se cerró, con `metadata: { reason: 'email_verified_other_account', byUser: userId }` (etiqueta: «Sesión cerrada al confirmar otra cuenta en el mismo navegador»).
+- ~~La web, con `signedIn: false`, muestra «Entra con la contraseña que elegiste al registrarte»… si la cuenta la registró otra persona, se queda fuera.~~ **No era cierto** (segunda evaluación, N1): con el email ya confirmado, quien hizo el registro entraba con su contraseña, creaba un local, invitaba a otra cuenta suya y vinculaba una tablet, y seguía dentro por esas vías aunque la víctima restableciera después la contraseña. **Corregido en §31.1:** la verificación no ligada anula la contraseña en la misma operación; la web muestra «Email confirmado. Por seguridad, crea tu contraseña para entrar.» con el formulario para crearla, y quien registró la cuenta **se queda fuera** desde ese momento (nunca llega a tener sesión en ella).
+- **Auditoría.** `auth.email_verified` lleva `metadata: { signedIn: boolean, browser: 'same' | 'other', passwordCleared?: true, bindingExpired?: true, replacedSessionOf?: userId }` (los dos campos opcionales nuevos, §31.1 y §31.3). Cuando se cierra la sesión de otra cuenta (solo puede pasar en el mismo navegador del registro), además se registra **`auth.session_replaced`** en la cuenta cuya sesión se cerró, con `metadata: { reason: 'email_verified_other_account', byUser: userId }` (etiqueta: «Sesión cerrada al confirmar otra cuenta en el mismo navegador»).
 
 ### 30.2 Baja de emails: deshacer solo durante 15 minutos (B3)
 `POST /api/email/resubscribe` con el token del enlace solo funciona **durante 15 minutos después de una baja hecha con ese mismo enlace** (persona y categoría; la registra `email_link_unsubscribes`), y una vez por baja. Fuera de ese plazo, sin baja previa con el enlace o tras una baja hecha en Ajustes:
@@ -1234,7 +1238,7 @@ Set-Cookie: __Host-enregla_verify=<43 caracteres aleatorios>; Max-Age=86400; Pat
 403 { error: { code: 'RESUBSCRIBE_REQUIRES_LOGIN', message: 'Este enlace ya no sirve para volver a activar <categoría>. Entra en tu cuenta y actívalos en Ajustes → Cuenta.' } }
 ```
 
-y no cambia nada. Con sesión, `PATCH /api/account/email-preferences` reactiva cualquier categoría como siempre. `POST /api/email/unsubscribe` no cambia (sigue funcionando siempre, sin caducidad); cada baja con el enlace renueva el plazo de 15 minutos. La página `/baja` lo explica («Este botón sirve durante 15 minutos…») y, con este error, ofrece **Entrar**.
+y no cambia nada. Con sesión, `PATCH /api/account/email-preferences` reactiva cualquier categoría como siempre. `POST /api/email/unsubscribe` no cambia (sigue funcionando siempre, sin caducidad); cada baja con el enlace **que desactiva la categoría** renueva el plazo de 15 minutos (desde §31.2, una baja sobre una categoría ya desactivada no abre ni renueva ninguna ventana). La página `/baja` lo explica («Este botón sirve durante 15 minutos…») y, con este error, ofrece **Entrar**.
 
 ### 30.3 Tokens fuera de los logs (B1)
 El registro de peticiones del servidor («incoming request») escribe la URL con el valor de `token` y de cualquier otro parámetro de la query con credenciales (`*token*`, `key`, `signature`, `sig`, `secret`, `apikey`, `password`, `pin`, `code`; sin distinguir mayúsculas, también codificados) sustituido por `[REDACTED]`, p. ej. `/api/email/unsubscribe?token=[REDACTED]`. El proxy no debe registrar la query (OPERACIONES §15).
@@ -1248,3 +1252,52 @@ La demo de `/demo/` usa su propio almacenamiento del navegador (IndexedDB `enreg
 ### 30.6 Base de datos (`0017_eval_bloque_c.sql`, aditiva)
 - `email_tokens.browser_binding_hash text NULL` (SHA-256 hex de la cookie de registro; `CHECK` de formato). `email_tokens` sigue fuera de las copias.
 - `email_link_unsubscribes (user_id → users ON DELETE CASCADE, category, unsubscribed_at, PK (user_id, category))`: tabla normal de la app (leer, añadir, renovar y borrar), sí entra en las copias (no contiene secretos).
+
+## 31. Segunda evaluación del bloque C (migración `0018`)
+
+### 31.1 Verificación fuera del navegador del registro: se anula la contraseña y se crea en ese paso (N1)
+**Problema.** Con §30.1, un enlace abierto fuera del navegador del registro confirmaba el email y dejaba válida la contraseña del registro. Si el registro lo hizo un atacante con el email de la víctima, tras la verificación de la víctima entraba con su contraseña, creaba un local, invitaba a otra cuenta suya y vinculaba una tablet; aunque la víctima restableciera la contraseña después, si adoptaba ese local el atacante seguía dentro por esas vías.
+
+**`POST /api/auth/verify-email`, caso no ligado** (sin la cookie de registro válida: otro navegador u otro dispositivo, enlace reenviado, registro repetido, cookie de otra persona o vinculación caducada, §31.3). En **una sola transacción**:
+- confirma el email (`email_verified_at`);
+- **anula la contraseña** (`users.password_hash = NULL`): nadie puede entrar con ninguna hasta que se cree una;
+- cierra todas las sesiones de la cuenta y anula todos sus enlaces pendientes (verificación, restablecimiento, cambio de email);
+- emite un token **`password_setup`** de un solo uso, 30 minutos, ligado a la cuenta y guardado con hash (SHA-256, como los demás).
+
+No inicia sesión ni toca la sesión que hubiera en el navegador. Respuesta:
+
+```ts
+200 {
+  message: 'Email confirmado. Por seguridad, crea tu contraseña para entrar.',
+  signedIn: false, replacedSession: false,
+  passwordSetupRequired: true,
+  passwordSetupToken: string,   // 43 caracteres; solo en esta respuesta, nunca por email
+  email: string                 // la cuenta que se acaba de confirmar (la web la enseña)
+}
+```
+
+La verificación **en el navegador del registro** (cookie válida, en sus 2 primeras horas) no cambia: inicia sesión y conserva la contraseña del registro.
+
+**`POST /api/auth/password-setup`** (NUEVO, sin sesión; CSRF y límite `token:ip` como los demás tokens). Cuerpo `{ token, password }`. Mismas reglas de contraseña que el registro (con el email y el nombre de la cuenta); un intento rechazado por las reglas no gasta el token. Solo funciona si la cuenta sigue sin contraseña. Fija la contraseña, anula los demás enlaces y sesiones de la cuenta e **inicia sesión** (misma rotación que `/login`: la sesión que trajera la petición se descarta). `200 { message: 'Contraseña creada.', user: User, signedIn: true }`. Errores: `400 INVALID_TOKEN` (caducado, usado, de otro propósito, o la cuenta ya tiene contraseña: p. ej. se restableció antes), `400 VALIDATION_ERROR`, 429. Auditoría: **`auth.password_set`** (`metadata: { via: 'verify_email', replacedSessionOf?: userId }`, etiqueta «Contraseña creada tras confirmar el email en otro navegador»).
+
+**Login de una cuenta sin contraseña.** Responde exactamente igual que unas credenciales incorrectas (`401 INVALID_CREDENTIALS`, mismo cuerpo; también se calcula el hash ficticio, así que el tiempo es el mismo) y no revela el estado. En la auditoría, `auth.login_failed` con `reason: 'no_password'`. La pantalla de entrar, con ese error, ofrece **«¿No recuerdas la contraseña o no tienes una? Restablécela»** (`/recuperar-contrasena`): restablecer la contraseña también la crea. La reautenticación (cambiar contraseña o email, borrar cuenta o local, salir de la tablet) tampoco acepta ninguna.
+
+**Web.** `/verificar-email`, en el caso no ligado, muestra «Email confirmado» / «Por seguridad, crea tu contraseña para entrar.», la cuenta («Cuenta: …», para que nadie cree sin darse cuenta la contraseña de una cuenta ajena) y el formulario **«Crea tu contraseña»** con el medidor y las mismas reglas que el registro; **«Crear contraseña y entrar»** llama a `password-setup` y entra en `/app`. El token solo vive en memoria. Si caduca (30 min), ofrece «Crear contraseña con un enlace» (`/recuperar-contrasena`).
+
+**Efecto en el escenario del informe.** El atacante que registró antes el email de la víctima no tiene sesión en ningún momento después de la verificación: su contraseña ya no vale, no hay sesiones que conservar y los enlaces que pidió están anulados, así que no puede crear un local, invitar ni vincular tablets. **Riesgo residual (N3):** si la víctima abre el enlace en el **mismo navegador** en que el atacante hizo el registro (un ordenador compartido) en las 2 horas siguientes, entra con la contraseña del atacante; ver §31.3.
+
+**Auditoría de la corrección (riesgos que quedan).** (1) Quien abra el enlace de verificación de OTRA cuenta (p. ej. uno que le reenvía su dueño, el caso A2) y cree ahí una contraseña entra en esa cuenta: la pantalla enseña siempre el email de la cuenta («Cuenta: …») y exige escribir una contraseña, pero no lo impide; su dueño la recupera restableciendo la contraseña desde su buzón. (2) La respuesta de la verificación no ligada lleva el email de la cuenta: solo la obtiene quien tiene el enlace, que llegó a ese buzón. (3) Una cuenta sin contraseña queda así hasta que alguien con acceso al buzón la cree (o la restablezca); no caduca ni se borra sola. (4) Comprobado en la corrección: con una cuenta sin contraseña no vale ninguna contraseña en el login, en la reautenticación ni al salir o desvincular la tablet (`verifyAccountPassword`, que calcula igualmente el hash ficticio), un intento rechazado por las reglas no gasta el token, el token de creación no sirve en `password-reset/confirm` ni el de verificación en `password-setup`, y un restablecimiento posterior anula el de creación.
+
+**Email.** El enlace reenviado por un registro repetido sobre una cuenta pendiente ya no dice «se mantiene la contraseña elegida en ese primer registro», sino que al confirmarlo se pedirá crear una contraseña nueva.
+
+### 31.2 Baja de emails: la ventana de `/resubscribe` solo la abre una baja real (N2)
+`POST /api/email/unsubscribe` solo abre (o renueva) la ventana de 15 minutos de `POST /api/email/resubscribe` sin sesión si **esa** baja cambió de verdad la preferencia de activa a inactiva. Si la categoría ya estaba desactivada (en Ajustes o con una baja anterior), responde igual (`200 { category, label, enabled: false }`) pero no abre ninguna ventana: `resubscribe` sigue respondiendo `403 RESUBSCRIBE_REQUIRES_LOGIN`. Antes, «baja + alta» con el token reactivaba una categoría desactivada en Ajustes.
+
+### 31.3 La cookie de registro dura 2 horas (N3)
+`__Host-enregla_verify` tiene `Max-Age=7200` (antes 86 400). El servidor no se fía solo de la caducidad de la cookie: `email_tokens.browser_binding_expires_at` guarda el fin de la vinculación (registro + 2 h) y los enlaces reenviados lo heredan sin alargarlo. Pasado ese plazo, el enlace (que sigue durando 24 h) se comporta como abierto en otro navegador (§31.1), aunque se abra en el del registro: confirma, anula la contraseña y pide crearla. Auditoría: `bindingExpired: true` cuando la cookie coincidía pero la vinculación había caducado. Reduce, sin eliminarla, la ventana del ataque en un navegador compartido.
+
+### 31.4 Base de datos (`0018_eval_bloque_c_2.sql`, aditiva)
+- `users.password_hash` admite `NULL` (cuenta sin contraseña; no coincide con ninguna).
+- `email_tokens.purpose` admite `'password_setup'`.
+- `email_tokens.browser_binding_expires_at timestamptz NULL` (NULL = vinculación no válida: los enlaces ligados creados antes de la migración se comportan como no ligados).
+- Sin cambios de permisos: `email_tokens` sigue fuera de las copias y el rol de la app ya podía leer y escribir ambas tablas.

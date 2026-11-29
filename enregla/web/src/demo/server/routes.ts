@@ -365,7 +365,7 @@ route('POST', '/api/auth/password-reset/request', (_db, req) => {
   parse(S.emailBody, req.body);
   return ok({ message: `Si el email corresponde a una cuenta, recibirás un enlace para restablecer la contraseña. ${NO_EMAIL_MESSAGE}` }, 202);
 });
-for (const p of ['/api/auth/verify-email', '/api/auth/password-reset/confirm', '/api/auth/email-change/confirm', '/api/invitations/preview', '/api/invitations/accept']) {
+for (const p of ['/api/auth/verify-email', '/api/auth/password-setup', '/api/auth/password-reset/confirm', '/api/auth/email-change/confirm', '/api/invitations/preview', '/api/invitations/accept']) {
   route('POST', p, () => {
     throw invalidToken();
   });

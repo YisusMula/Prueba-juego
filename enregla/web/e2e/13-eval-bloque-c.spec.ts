@@ -1,11 +1,11 @@
 /**
  * Evaluación del bloque C, de punta a punta en Chromium:
- *  - A1/A2: el enlace de verificación solo inicia sesión en el navegador del registro. En otro navegador
- *    confirma el email y pide la contraseña (con «Restablécela»). Escenario de la apropiación previa: el
- *    atacante registra el email de la víctima; la víctima abre el enlace, no entra, restablece la
- *    contraseña y el atacante se queda fuera.
+ *  - A1/A2 + N1: el enlace de verificación solo inicia sesión en el navegador del registro. En otro navegador
+ *    confirma el email, anula la contraseña del registro y pide crear una en ese mismo paso (y entra).
+ *    Escenario de la apropiación previa: el atacante registra el email de la víctima; la víctima abre el
+ *    enlace, crea su contraseña y el atacante no entra en ningún momento.
  *  - A3: la demo en /demo/ no borra la cola sin conexión real del mismo origen ni escribe en su caché.
- * Capturas (móvil y escritorio) de la pantalla de verificación en e2e/.runtime/13-*.png.
+ * Capturas (móvil 390×844 y escritorio 1440×900) de la pantalla «crea tu contraseña» en e2e/.runtime/13-*.png.
  */
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +17,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const shot = (name: string) => path.join(here, '.runtime', `13-${name}.png`);
 const PASSWORD = 'Cocina-Limpia-2026!';
 const MOBILE = { width: 390, height: 844 };
+const DESKTOP = { width: 1440, height: 900 };
 
 // Esta spec registra muchas cuentas desde 127.0.0.1: los límites por IP (registro: 10/h; enlaces; reset)
 // se ponen a cero antes de cada prueba, como hace la spec 11 con los de login.
@@ -35,9 +36,9 @@ async function registerIn(page: Page, email: string, password = PASSWORD, name =
 }
 
 const newPage = async (browser: Browser, viewport?: { width: number; height: number }) =>
-  (await browser.newContext({ locale: 'es-ES', ...(viewport ? { viewport, isMobile: true, hasTouch: true } : {}) })).newPage();
+  (await browser.newContext({ locale: 'es-ES', ...(viewport ? { viewport, ...(viewport.width < 800 ? { isMobile: true, hasTouch: true } : {}) } : {}) })).newPage();
 
-for (const [label, viewport] of [['escritorio', undefined], ['movil', MOBILE]] as const) {
+for (const [label, viewport] of [['escritorio', DESKTOP], ['movil', MOBILE]] as const) {
   test(`mismo navegador → entra directamente (${label})`, async ({ browser }) => {
     const email = `mismo-${label}-${Date.now()}@example.com`;
     const page = await newPage(browser, viewport);
@@ -55,7 +56,7 @@ for (const [label, viewport] of [['escritorio', undefined], ['movil', MOBILE]] a
     await page.context().close();
   });
 
-  test(`otro navegador → confirma y pide la contraseña (${label})`, async ({ browser }) => {
+  test(`otro navegador → confirma, crea su contraseña y entra (${label})`, async ({ browser }) => {
     const email = `otro-${label}-${Date.now()}@example.com`;
     const reg = await newPage(browser);
     await registerIn(reg, email);
@@ -64,18 +65,25 @@ for (const [label, viewport] of [['escritorio', undefined], ['movil', MOBILE]] a
     const page = await newPage(browser, viewport);
     await page.goto(link);
     await expect(page.getByText('Email confirmado', { exact: true })).toBeVisible();
-    await expect(page.getByText('Entra con la contraseña que elegiste al registrarte.')).toBeVisible();
-    const reset = page.getByRole('link', { name: '¿No te registraste tú, o no recuerdas la contraseña? Restablécela' });
-    await expect(reset).toBeVisible();
+    await expect(page.getByText('Por seguridad, crea tu contraseña para entrar.')).toBeVisible();
+    await expect(page.getByText(email, { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Crear contraseña y entrar' })).toBeVisible();
     expect(page.url()).not.toContain('token=');
     expect((await page.request.get('/api/account')).status()).toBe(401);
-    await page.screenshot({ path: shot(`otro-navegador-${label}`), fullPage: true });
-    // Entra con su contraseña.
-    await page.getByRole('link', { name: 'Entrar', exact: true }).click();
-    await page.getByLabel('Email').fill(email);
-    await page.getByLabel('Contraseña', { exact: true }).fill(PASSWORD);
-    await page.getByRole('button', { name: 'Entrar', exact: true }).click();
+    // Sin desbordes horizontales.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: shot(`crea-contrasena-${label}`), fullPage: true });
+    // La contraseña del registro ya no vale (la anuló la verificación).
+    const old = await page.request.post('/api/auth/login', { data: { email, password: PASSWORD }, headers: { 'x-requested-with': 'XMLHttpRequest', origin: new URL(page.url()).origin } });
+    expect(old.status()).toBe(401);
+    // Mismas reglas que el registro.
+    await page.getByLabel('Crea tu contraseña').fill('corta');
+    await page.getByRole('button', { name: 'Crear contraseña y entrar' }).click();
+    await expect(page.getByText('Entre 10 y 128 caracteres').first()).toBeVisible();
+    await page.getByLabel('Crea tu contraseña').fill('Mi-Clave-Nueva-2026!');
+    await page.getByRole('button', { name: 'Crear contraseña y entrar' }).click();
     await expect(page).toHaveURL(/\/nuevo-local/);
+    expect((await (await page.request.get('/api/account')).json()).user.email).toBe(email);
     await page.context().close();
   });
 }
@@ -93,36 +101,44 @@ test('otro navegador con sesión de otra cuenta: la sesión sigue siendo la suya
   await pb.context().close();
   // A (con su sesión) abre el enlace de B: no entra en la cuenta de B ni pierde la suya.
   await pa.goto(linkB);
-  await expect(pa.getByText('Entra con la contraseña que elegiste al registrarte.')).toBeVisible();
+  await expect(pa.getByText('Por seguridad, crea tu contraseña para entrar.')).toBeVisible();
+  await expect(pa.getByText(b, { exact: true })).toBeVisible();
   expect((await (await pa.request.get('/api/account')).json()).user.email).toBe(a);
   await pa.context().close();
 });
 
-test('apropiación previa (informe A1): el atacante registra el email de la víctima y no se queda con la cuenta', async ({ browser }) => {
+test('apropiación previa (informes A1 y N1): el atacante registra el email de la víctima y no entra en ningún momento', async ({ browser }) => {
   const victim = `victima-${Date.now()}@example.com`;
   const attacker = await newPage(browser);
   await registerIn(attacker, victim, 'Otra-Clave-Ajena-55z', 'Víctima');
-  // La víctima abre el enlace en su navegador (sin la cookie del atacante): no entra.
+  const attackerLogin = async () => {
+    const res = await attacker.request.post('/api/auth/login', {
+      data: { email: victim, password: 'Otra-Clave-Ajena-55z' },
+      headers: { 'x-requested-with': 'XMLHttpRequest', origin: new URL(attacker.url()).origin },
+    });
+    return res.status();
+  };
+  // La víctima abre el enlace en su navegador (sin la cookie del atacante): no entra todavía.
   const page = await newPage(browser);
   await page.goto(await lastEmailLink(victim, '/verificar-email'));
-  await expect(page.getByText('Entra con la contraseña que elegiste al registrarte.')).toBeVisible();
+  await expect(page.getByText('Por seguridad, crea tu contraseña para entrar.')).toBeVisible();
   expect((await page.request.get('/api/account')).status()).toBe(401);
   await expect(page).not.toHaveURL(/\/nuevo-local/);
-  // «¿No te registraste tú…? Restablécela»: elige su propia contraseña.
-  await page.getByRole('link', { name: /Restablécela/ }).click();
-  await expect(page).toHaveURL(/\/recuperar-contrasena/);
-  await page.getByLabel('Email').fill(victim);
-  await page.getByRole('button', { name: 'Enviar enlace' }).click();
-  await page.goto(await lastEmailLink(victim, '/restablecer-contrasena'));
-  await page.getByLabel('Nueva contraseña').fill('Mi-Clave-Secreta-77x');
-  await page.getByRole('button', { name: 'Guardar contraseña' }).click();
-  await expect(page.getByText('Contraseña cambiada')).toBeVisible();
-  // El atacante, con la contraseña que eligió, ya no entra.
-  const res = await attacker.request.post('/api/auth/login', {
-    data: { email: victim, password: 'Otra-Clave-Ajena-55z' },
-    headers: { 'x-requested-with': 'XMLHttpRequest', origin: new URL(attacker.url()).origin },
-  });
-  expect(res.status()).toBe(401);
+  // Desde ese momento, el atacante ya no entra con la contraseña que eligió.
+  expect(await attackerLogin()).toBe(401);
+  // En la pantalla de entrar, el error ofrece restablecer (sin decir si la cuenta tiene contraseña).
+  await attacker.goto('/entrar');
+  await attacker.getByLabel('Email').fill(victim);
+  await attacker.getByLabel('Contraseña', { exact: true }).fill('Otra-Clave-Ajena-55z');
+  await attacker.getByRole('button', { name: 'Entrar', exact: true }).click();
+  await expect(attacker.getByText(/Email o contraseña incorrectos/)).toBeVisible();
+  await expect(attacker.getByTestId('login-offer-reset')).toHaveAttribute('href', '/recuperar-contrasena');
+  // La víctima crea su contraseña y entra.
+  await page.getByLabel('Crea tu contraseña').fill('Mi-Clave-Secreta-77x');
+  await page.getByRole('button', { name: 'Crear contraseña y entrar' }).click();
+  await expect(page).toHaveURL(/\/nuevo-local/);
+  // El atacante sigue fuera.
+  expect(await attackerLogin()).toBe(401);
   expect((await attacker.request.get('/api/account')).status()).toBe(401);
   await attacker.context().close();
   await page.context().close();

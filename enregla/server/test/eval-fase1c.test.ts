@@ -2,6 +2,15 @@
  * Tercera evaluación de la fase 1 (R1–R10). Las pruebas con roles reales necesitan
  * `TEST_APP_DATABASE_URL` (rol de la app) y, para la prueba de restauración y los roles creados al
  * vuelo, `TEST_ADMIN_DATABASE_URL` (superusuario del mismo cluster) y `pg_dump`/`pg_restore`/`psql`.
+ *
+ * Prueba de restauración (R1 / R10), requisitos del entorno:
+ *  - Ejecuta `deploy/postgres-init/10-enregla-roles.sh` y `deploy/backup.sh` con libpq (`psql`, `pg_dump`)
+ *    a partir del host y el puerto de `TEST_ADMIN_DATABASE_URL`, pero SIN la contraseña de esa URL: el
+ *    administrador necesita `PGPASSWORD` en el entorno de la suite o una entrada en `~/.pgpass` (o
+ *    autenticación `trust`/`peer` en ese cluster). Sin ella falla con «password authentication failed».
+ *  - Ese script CAMBIA LAS CONTRASEÑAS de los roles `enregla_owner`, `enregla_app` y `enregla_backup`
+ *    del cluster a `x` (los crea si no existen). Ejecútala solo en un cluster de pruebas desechable,
+ *    nunca en uno compartido cuyos roles `enregla_*` use otra cosa.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';

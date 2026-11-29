@@ -8,7 +8,8 @@ export interface UsersTable {
   id: Generated<string>;
   email: string;
   email_verified_at: TimestampNullable;
-  password_hash: string;
+  /** NULL (0018, N1): la cuenta no tiene contraseña; nadie puede entrar con una hasta que se cree. */
+  password_hash: string | null;
   name: string;
   /** Fin de la prueba gratuita de la cuenta (fijado al crear su primer local). */
   trial_ends_at: TimestampNullable;
@@ -32,7 +33,7 @@ export interface SessionsTable {
   user_agent: string | null;
 }
 
-export type EmailTokenPurpose = 'verify_email' | 'password_reset' | 'email_change';
+export type EmailTokenPurpose = 'verify_email' | 'password_reset' | 'email_change' | 'password_setup';
 
 export interface EmailTokensTable {
   id: Generated<string>;
@@ -45,6 +46,8 @@ export interface EmailTokensTable {
   created_at: Timestamp;
   /** 0017 (A1/A2): hash de la cookie del navegador en que se hizo el registro (solo verify_email). */
   browser_binding_hash: ColumnType<string | null, string | null | undefined, string | null>;
+  /** 0018 (N3): fin de esa vinculación (2 h desde el registro). NULL: no vale. */
+  browser_binding_expires_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
 }
 
 export interface OrganizationsTable {

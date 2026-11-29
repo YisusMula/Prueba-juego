@@ -5,7 +5,7 @@ import { parse } from '../../http/validation.js';
 import { deviceCtx } from '../../http/guards.js';
 import { AppError, conflict, notFound, rateLimited, readOnly } from '../../lib/errors.js';
 import { enforce } from '../../lib/rate-limit.js';
-import { getDummyHash, verifySecret } from '../../lib/password.js';
+import { verifyAccountPassword, verifySecret } from '../../lib/password.js';
 import { audit } from '../../lib/audit.js';
 import { sha256 } from '../../lib/crypto.js';
 import { constants, privateDecrypt } from 'node:crypto';
@@ -398,7 +398,7 @@ export async function kioskRoutes(app: FastifyInstance): Promise<void> {
       .where('u.email', '=', email)
       .executeTakeFirst();
     // Mismo coste con y sin cuenta (hash ficticio) y mismo mensaje: no revela qué emails existen.
-    const ok = await verifySecret(user?.password_hash ?? (await getDummyHash()), body.password);
+    const ok = await verifyAccountPassword(user?.password_hash, body.password);
     if (!user || !ok || !user.email_verified_at || (user.role !== 'owner' && user.role !== 'manager')) {
       await audit(db, { event: 'device.kiosk_auth_failed', organizationId: ctx.org.id, userId: user?.id ?? null, ip: req.ip, metadata: { deviceId: ctx.deviceId, deviceName: ctx.deviceName } });
       throw new AppError(401, 'INVALID_CREDENTIALS', 'Email o contraseña incorrectos, o esa cuenta no es propietaria ni encargada de este local.');

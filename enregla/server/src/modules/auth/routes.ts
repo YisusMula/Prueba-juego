@@ -5,12 +5,12 @@ import { parse } from '../../http/validation.js';
 import { requireUser } from '../../http/guards.js';
 import { AppError, invalidToken, conflict } from '../../lib/errors.js';
 import { enforce } from '../../lib/rate-limit.js';
-import { checkPasswordPolicy, getDummyHash, hashSecret, verifySecret } from '../../lib/password.js';
+import { checkPasswordPolicy, hashSecret, verifyAccountPassword } from '../../lib/password.js';
 import { audit } from '../../lib/audit.js';
 import { emails, mailCtxFrom } from '../../lib/emails.js';
 import { clearSessionCookie, clearVerifyCookie, createSession, deleteUserSessions, setSessionCookie, setVerifyCookie, verifyCookieName } from './sessions.js';
 import { queueOnce } from '../notifications/followup.js';
-import { consumeEmailToken, createEmailToken, invalidateUserTokens, peekEmailToken, TOKEN_TTL_MS } from './tokens.js';
+import { BROWSER_BINDING_TTL_MS, consumeEmailToken, createEmailToken, createEmailTokenIn, invalidateUserTokens, peekEmailToken } from './tokens.js';
 import { isWellFormedToken, randomToken, safeEqual, sha256 } from '../../lib/crypto.js';
 
 /** Hash con el que se compara una cookie de registro ausente o mal formada (misma operación, nunca coincide). */
@@ -56,7 +56,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     // en un registro repetido la contraseña la eligió el primero, así que no se liga nada.
     const browserNonce = randomToken();
     const browserBindingHash = sha256(browserNonce);
-    setVerifyCookie(reply, deps, browserNonce, TOKEN_TTL_MS.verify_email);
+    setVerifyCookie(reply, deps, browserNonce, BROWSER_BINDING_TTL_MS);
     // Todo lo que depende de si el email existe se hace DESPUÉS de responder, para que el
     // tiempo de respuesta sea el mismo exista o no la cuenta.
     app.runInBackground('register', async () => {
@@ -88,13 +88,18 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
   /**
    * Confirma el email. Inicia sesión SOLO si el enlace se abre en el navegador en que se hizo el registro
-   * (A1/A2): la petición trae la cookie de registro y su hash es el ligado a este enlace. Entonces, misma
-   * rotación y misma cookie que el login; si el navegador tenía la sesión de OTRA cuenta, se cierra (nunca se
-   * mezclan dos cuentas), se dice (`replacedSession`) y queda en la auditoría de las dos cuentas.
+   * (A1/A2): la petición trae la cookie de registro, su hash es el ligado a este enlace y la vinculación
+   * sigue en plazo (2 h desde el registro, N3). Entonces, misma rotación y misma cookie que el login; si el
+   * navegador tenía la sesión de OTRA cuenta, se cierra (nunca se mezclan dos cuentas), se dice
+   * (`replacedSession`) y queda en la auditoría de las dos cuentas.
    * En cualquier otro caso (otro navegador u otro dispositivo, enlace reenviado por otra persona, registro
-   * repetido) el email queda confirmado pero NO se inicia sesión ni se toca la sesión que hubiera:
-   * `signedIn: false` y la web pide la contraseña (o restablecerla). Misma forma de respuesta, sin cookies
-   * nuevas y la misma comparación en tiempo constante haya o no cookie.
+   * repetido, vinculación caducada) el email queda confirmado y, en la MISMA transacción (N1), se ANULA la
+   * contraseña guardada (`password_hash = NULL`: la eligió quien hizo el registro, que puede no ser el dueño
+   * del buzón), se cierran las sesiones y se anulan los demás enlaces de la cuenta. No se inicia sesión ni se
+   * toca la sesión que hubiera en el navegador. La respuesta lleva un token de un solo uso
+   * (`passwordSetupToken`, 30 min, guardado con hash) para crear la contraseña en ese mismo paso
+   * (`POST /password-setup`). Así quien registró antes el email de otra persona nunca llega a entrar.
+   * Misma forma de respuesta, sin cookies nuevas y la misma comparación en tiempo constante haya o no cookie.
    */
   app.post('/verify-email', async (req, reply) => {
     await enforce(rateLimiter, `token:ip:${req.ip}`, config.rateLimits.tokenIp);
@@ -103,13 +108,36 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const row = await consumeEmailToken(deps, token, 'verify_email');
     if (!row) throw invalidToken();
     const presentedHash = typeof presented === 'string' && isWellFormedToken(presented) ? sha256(presented) : NO_BINDING;
-    const sameBrowser = safeEqual(presentedHash, row.browser_binding_hash ?? NO_BINDING) && row.browser_binding_hash != null && presentedHash !== NO_BINDING;
-    const user = await db
-      .updateTable('users')
-      .set({ email_verified_at: sql<Date>`coalesce(email_verified_at, now())` })
-      .where('id', '=', row.user_id)
-      .returning(['id', 'email', 'name', 'email_verified_at', 'created_at'])
-      .executeTakeFirstOrThrow();
+    const hashMatches = safeEqual(presentedHash, row.browser_binding_hash ?? NO_BINDING);
+    const sameBrowser = hashMatches && row.browser_binding_hash != null && presentedHash !== NO_BINDING && row.binding_live;
+    const returning = ['id', 'email', 'name', 'email_verified_at', 'created_at'] as const;
+    let user: { id: string; email: string; name: string; email_verified_at: Date | null; created_at: Date };
+    let passwordSetupToken: string | null = null;
+    if (sameBrowser) {
+      user = await db
+        .updateTable('users')
+        .set({ email_verified_at: sql<Date>`coalesce(email_verified_at, now())` })
+        .where('id', '=', row.user_id)
+        .returning(returning)
+        .executeTakeFirstOrThrow();
+    } else {
+      // N1: confirmar y anular la contraseña es una sola operación: no hay ningún instante en que la cuenta
+      // esté confirmada con la contraseña de quien hizo el registro.
+      const r = await db.transaction().execute(async (trx) => {
+        const u = await trx
+          .updateTable('users')
+          .set({ email_verified_at: sql<Date>`coalesce(email_verified_at, now())`, password_hash: null, updated_at: sql<Date>`now()` })
+          .where('id', '=', row.user_id)
+          .returning(returning)
+          .executeTakeFirstOrThrow();
+        await trx.deleteFrom('sessions').where('user_id', '=', u.id).execute();
+        await invalidateUserTokens(trx, u.id);
+        const setup = await createEmailTokenIn(trx, u.id, 'password_setup');
+        return { u, setup };
+      });
+      user = r.u;
+      passwordSetupToken = r.setup;
+    }
     let replacedSession = false;
     if (sameBrowser) {
       replacedSession = !!req.auth && req.auth.user.id !== user.id;
@@ -127,13 +155,68 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       event: 'auth.email_verified',
       userId: user.id,
       ip: req.ip,
-      metadata: { signedIn: sameBrowser, browser: sameBrowser ? 'same' : 'other', ...(replacedSession ? { replacedSessionOf: req.auth!.user.id } : {}) },
+      metadata: {
+        signedIn: sameBrowser,
+        browser: sameBrowser ? 'same' : 'other',
+        ...(sameBrowser ? {} : { passwordCleared: true, ...(hashMatches && row.browser_binding_hash != null && presentedHash !== NO_BINDING ? { bindingExpired: true } : {}) }),
+        ...(replacedSession ? { replacedSessionOf: req.auth!.user.id } : {}),
+      },
     });
     // Bienvenida: una sola vez por persona (clave única), en la bandeja de salida.
     const welcome = await queueOnce(db, user.id, 'welcome', null, () => emails.welcome(ctx, user.email, user.id));
     if (welcome) app.deliverEmails([welcome]);
-    if (!sameBrowser) return { message: 'Email confirmado. Entra con la contraseña que elegiste al registrarte.', signedIn: false, replacedSession: false };
+    if (!sameBrowser) {
+      return {
+        message: 'Email confirmado. Por seguridad, crea tu contraseña para entrar.',
+        signedIn: false,
+        replacedSession: false,
+        passwordSetupRequired: true,
+        passwordSetupToken,
+        email: user.email,
+      };
+    }
     return { message: 'Email confirmado.', user: userView(user), signedIn: true, replacedSession };
+  });
+
+  /**
+   * N1: crea la contraseña de una cuenta cuya verificación se hizo fuera del navegador del registro (y que
+   * por eso no tiene ninguna). Token `password_setup` de un solo uso y 30 min que devolvió `verify-email`;
+   * mismas reglas de contraseña que el registro. Inicia sesión (misma rotación que el login: la sesión que
+   * hubiera en la petición se descarta) y anula los demás enlaces y sesiones de la cuenta.
+   */
+  app.post('/password-setup', async (req, reply) => {
+    await enforce(rateLimiter, `token:ip:${req.ip}`, config.rateLimits.tokenIp);
+    const body = parse(S.passwordResetConfirmBody, req.body);
+    const peek = await peekEmailToken(deps, body.token, 'password_setup');
+    if (!peek) throw invalidToken();
+    const found = await db.selectFrom('users').select(['id', 'email', 'name']).where('id', '=', peek.user_id).executeTakeFirstOrThrow();
+    const policy = checkPasswordPolicy(body.password, { email: found.email, name: found.name });
+    if (policy) throw policyError(policy);
+    const passwordHash = await hashSecret(body.password);
+    const row = await consumeEmailToken(deps, body.token, 'password_setup');
+    if (!row) throw invalidToken();
+    const user = await db.transaction().execute(async (trx) => {
+      // Solo si la cuenta sigue sin contraseña (un restablecimiento posterior ya anula este token).
+      const u = await trx
+        .updateTable('users')
+        .set({ password_hash: passwordHash, updated_at: sql<Date>`now()` })
+        .where('id', '=', row.user_id)
+        .where('password_hash', 'is', null)
+        .where('email_verified_at', 'is not', null)
+        .returning(['id', 'email', 'name', 'email_verified_at', 'created_at'])
+        .executeTakeFirst();
+      if (!u) return null;
+      await invalidateUserTokens(trx, u.id);
+      await trx.deleteFrom('sessions').where('user_id', '=', u.id).execute();
+      return u;
+    });
+    if (!user) throw invalidToken();
+    const replaced = req.auth && req.auth.user.id !== user.id ? req.auth.user.id : null;
+    if (req.auth) await db.deleteFrom('sessions').where('id', '=', req.auth.sessionId).execute();
+    const sessionToken = await createSession(deps, user.id, req);
+    setSessionCookie(reply, deps, sessionToken);
+    await audit(db, { event: 'auth.password_set', userId: user.id, ip: req.ip, metadata: { via: 'verify_email', ...(replaced ? { replacedSessionOf: replaced } : {}) } });
+    return { message: 'Contraseña creada.', user: userView(user), signedIn: true };
   });
 
   app.post('/resend-verification', async (req, reply) => {
@@ -156,9 +239,11 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const acctKey = `login:acct:${body.email}`;
     await enforce(rateLimiter, acctKey, config.rateLimits.loginAccount);
     const user = await db.selectFrom('users').selectAll().where('email', '=', body.email).executeTakeFirst();
-    const ok = await verifySecret(user?.password_hash ?? (await getDummyHash()), body.password);
+    // N1: una cuenta sin contraseña (verificada fuera del navegador del registro y sin crearla todavía)
+    // responde exactamente igual que unas credenciales incorrectas: se compara con el hash ficticio.
+    const ok = await verifyAccountPassword(user?.password_hash, body.password);
     if (!user || !ok) {
-      await audit(db, { event: 'auth.login_failed', userId: user?.id ?? null, ip: req.ip, metadata: { reason: 'credentials' } });
+      await audit(db, { event: 'auth.login_failed', userId: user?.id ?? null, ip: req.ip, metadata: { reason: user && !user.password_hash ? 'no_password' : 'credentials' } });
       throw new AppError(401, 'INVALID_CREDENTIALS', 'Email o contraseña incorrectos');
     }
     if (!user.email_verified_at) {

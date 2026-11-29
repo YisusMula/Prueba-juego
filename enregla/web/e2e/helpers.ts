@@ -101,12 +101,16 @@ export async function createVerifiedAccount(page: Page, email: string, password:
   expect(res.status()).toBe(202);
   const link = await lastEmailLink(email, '/verificar-email');
   const token = link.split('#token=')[1]!;
-  // Desde el bloque C, verificar el email INICIA SESIÓN (pone la cookie): se hace en un contexto de peticiones
-  // aparte para no cambiar la sesión del navegador de la prueba.
+  // Se verifica en un contexto de peticiones aparte para no cambiar la sesión del navegador de la prueba. Como
+  // no es el navegador del registro, el servidor anula la contraseña (N1) y se vuelve a crear la misma con el
+  // token de un solo uso que devuelve la verificación.
   const isolated = await playwrightRequest.newContext({ storageState: { cookies: [], origins: [] } });
   try {
     const v = await isolated.post(`${origin}/api/auth/verify-email`, { data: { token }, headers });
     expect(v.status()).toBe(200);
+    const { passwordSetupToken } = (await v.json()) as { passwordSetupToken: string };
+    const s = await isolated.post(`${origin}/api/auth/password-setup`, { data: { token: passwordSetupToken, password }, headers });
+    expect(s.status()).toBe(200);
   } finally {
     await isolated.dispose();
   }

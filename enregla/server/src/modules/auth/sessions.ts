@@ -67,7 +67,9 @@ export async function deleteUserSessions(deps: AppDeps, userId: string, exceptSe
  * A1/A2: cookie de registro. `POST /register` la fija (valor aleatorio de 256 bits; en la base de datos
  * solo su hash, ligado al enlace de verificación) y `POST /verify-email` solo inicia sesión si la petición
  * la trae y coincide. `__Host-` (con el mismo criterio que la de sesión), HttpOnly, Secure y
- * SameSite=Strict, de un solo uso (se borra al iniciar sesión con ella) y con la vida del enlace (24 h).
+ * SameSite=Strict, de un solo uso (se borra al iniciar sesión con ella) y de 2 horas (N3; el enlace dura 24 h:
+ * pasadas las 2 h se comporta como abierto en otro navegador, y el servidor lo comprueba también con
+ * `email_tokens.browser_binding_expires_at`, no solo con la caducidad de la cookie).
  */
 export const verifyCookieName = (deps: AppDeps): string => (deps.config.cookieSecure ? '__Host-enregla_verify' : 'enregla_verify');
 

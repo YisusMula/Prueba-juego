@@ -90,7 +90,7 @@ Todo está en PostgreSQL (no hay ficheros subidos por los usuarios). Una copia e
 |---|---|---|
 | `email_outbox` | emails pendientes o recientes, cuyos cuerpos pueden llevar enlaces con token en claro | los emails que estuvieran pendientes no se envían; el usuario puede volver a pedirlos |
 | `sessions` | sesiones abiertas | **todos los usuarios tienen que volver a iniciar sesión** |
-| `email_tokens` | enlaces de verificación, restablecimiento y cambio de email | esos enlaces dejan de valer; se vuelven a pedir desde la app |
+| `email_tokens` | enlaces de verificación, restablecimiento y cambio de email, y el paso «crea tu contraseña» tras confirmar el email en otro navegador | esos enlaces dejan de valer; se vuelven a pedir desde la app. Una cuenta que confirmó su email en otro navegador y no llegó a crear la contraseña (`users.password_hash` NULL, API §31.1) la crea con «¿Has olvidado la contraseña?» |
 | `rate_limits` | contadores de límites de peticiones (y presupuesto de PDF) | los contadores empiezan de cero |
 | `idempotency_keys` | claves de idempotencia de altas (7 días) | un reintento de un alta hecha justo antes de la copia podría duplicarse (caso muy improbable) |
 

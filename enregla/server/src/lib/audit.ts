@@ -13,6 +13,7 @@ export type AuditEvent =
   | 'auth.logout_all'
   | 'auth.password_reset_requested'
   | 'auth.password_reset'
+  | 'auth.password_set'
   | 'auth.password_changed'
   | 'auth.email_change_requested'
   | 'auth.email_changed'

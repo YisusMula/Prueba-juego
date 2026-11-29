@@ -1,7 +1,7 @@
 /**
  * Evaluación del bloque C (web):
- *  - A1/A2: la verificación abierta en otro navegador confirma el email pero pide la contraseña (con enlace
- *    a restablecerla) y no toca la sesión de este navegador.
+ *  - A1/A2 + N1: la verificación abierta en otro navegador confirma el email, no toca la sesión de este
+ *    navegador y pide crear la contraseña (la del registro se anuló) en ese mismo paso.
  *  - A3: la demo (mismo origen) tiene su propio almacén sin conexión, canales y bloqueos.
  *  - B3: «volver a recibirlos» pasado el plazo pide entrar en la cuenta.
  */
@@ -35,13 +35,18 @@ function renderAt(path: string, el: React.ReactNode) {
   );
 }
 
-describe('A1/A2 verificación en otro navegador', () => {
-  it('signedIn:false → «Email confirmado. Entra con la contraseña…» y enlace visible a restablecerla; no marca sesión', async () => {
-    const posts: string[] = [];
+describe('A1/A2 + N1 verificación en otro navegador', () => {
+  it('signedIn:false → «Email confirmado. Por seguridad, crea tu contraseña para entrar», con la cuenta; no marca sesión hasta crearla', async () => {
+    const posts: { url: string; body: unknown }[] = [];
     configurePlatform({
-      fetch: (url) => {
-        posts.push(String(url));
-        return json({ message: 'Email confirmado. Entra con la contraseña que elegiste al registrarte.', signedIn: false, replacedSession: false });
+      fetch: (url, init) => {
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        posts.push({ url: String(url), body });
+        if (String(url) === '/api/auth/verify-email') {
+          return json({ message: 'Email confirmado. Por seguridad, crea tu contraseña para entrar.', signedIn: false, replacedSession: false, passwordSetupRequired: true, passwordSetupToken: 'S'.repeat(43), email: 'marta@example.com' });
+        }
+        if (String(url) === '/api/auth/password-setup') return json({ message: 'Contraseña creada.', signedIn: true, user: { id: 'u', email: 'marta@example.com', name: 'Marta', emailVerified: true } });
+        return json({ error: { code: 'UNAUTHENTICATED', message: 'x' } }, 401);
       },
     });
     const bc = new BroadcastChannel('enregla-session');
@@ -50,16 +55,43 @@ describe('A1/A2 verificación en otro navegador', () => {
     localStorage.removeItem('enregla.hasSession');
     renderAt('/verificar-email#token=abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG', <VerifyEmailPage />);
     expect(await screen.findByText('Email confirmado')).toBeInTheDocument();
-    expect(screen.getByText('Entra con la contraseña que elegiste al registrarte.')).toBeInTheDocument();
-    const reset = screen.getByRole('link', { name: '¿No te registraste tú, o no recuerdas la contraseña? Restablécela' });
-    expect(reset).toHaveAttribute('href', '/recuperar-contrasena');
-    expect(screen.getByRole('link', { name: 'Entrar' })).toHaveAttribute('href', '/entrar?next=%2Fapp');
-    expect(posts).toEqual(['/api/auth/verify-email']);
-    // Ni indicador de sesión ni aviso a otras pestañas: la sesión de este navegador (si la hay) sigue igual.
+    expect(screen.getByText('Por seguridad, crea tu contraseña para entrar.')).toBeInTheDocument();
+    expect(screen.getByText('marta@example.com')).toBeInTheDocument();
+    // Ya no se ofrece entrar con la contraseña del registro.
+    expect(screen.queryByText(/Entra con la contraseña que elegiste/)).toBeNull();
+    expect(posts.map((p) => p.url)).toEqual(['/api/auth/verify-email']);
+    // Ni indicador de sesión ni aviso a otras pestañas todavía.
     expect(localStorage.getItem('enregla.hasSession')).toBeNull();
     await new Promise((r) => setTimeout(r, 20));
     expect(heard).toEqual([]);
+    // Mismas reglas que el registro (con el email de la cuenta): no se envía una contraseña que no las cumple.
+    const user = userEvent.setup();
+    const input = screen.getByLabelText('Crea tu contraseña');
+    await user.type(input, 'marta2026x');
+    await user.click(screen.getByRole('button', { name: 'Crear contraseña y entrar' }));
+    expect(posts.map((p) => p.url)).toEqual(['/api/auth/verify-email']);
+    await user.clear(input);
+    await user.type(input, 'Cocina-Limpia-2026!');
+    await user.click(screen.getByRole('button', { name: 'Crear contraseña y entrar' }));
+    await vi.waitFor(() => expect(posts.map((p) => p.url)).toEqual(['/api/auth/verify-email', '/api/auth/password-setup']));
+    expect(posts[1]!.body).toEqual({ token: 'S'.repeat(43), password: 'Cocina-Limpia-2026!' });
+    await vi.waitFor(() => expect(localStorage.getItem('enregla.hasSession')).not.toBeNull());
     bc.close();
+  });
+
+  it('si el paso caduca (INVALID_TOKEN), ofrece crear la contraseña con un enlace', async () => {
+    configurePlatform({
+      fetch: (url) =>
+        String(url) === '/api/auth/verify-email'
+          ? json({ message: 'x', signedIn: false, replacedSession: false, passwordSetupRequired: true, passwordSetupToken: 'S'.repeat(43), email: 'marta@example.com' })
+          : json({ error: { code: 'INVALID_TOKEN', message: 'Enlace no válido o caducado', details: [] } }, 400),
+    });
+    renderAt('/verificar-email#token=abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG', <VerifyEmailPage />);
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Crea tu contraseña'), 'Cocina-Limpia-2026!');
+    await user.click(screen.getByRole('button', { name: 'Crear contraseña y entrar' }));
+    expect(await screen.findByText('Este paso ha caducado')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Crear contraseña con un enlace' })).toHaveAttribute('href', '/recuperar-contrasena');
   });
 });
 

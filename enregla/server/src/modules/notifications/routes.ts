@@ -19,8 +19,8 @@ export async function emailPrefsOf(db: DB, userId: string) {
   return { trial: u.mail_trial, alerts: u.mail_alerts, summary: u.mail_summary, reminders: u.mail_reminders };
 }
 
-/** Pone una categoría a true/false (solo si cambia) y lo deja en la auditoría. */
-export async function setEmailPref(db: DB, userId: string, category: MailCategory, enabled: boolean, via: 'settings' | 'link', ip: string | null): Promise<void> {
+/** Pone una categoría a true/false (solo si cambia) y lo deja en la auditoría. Devuelve si cambió. */
+export async function setEmailPref(db: DB, userId: string, category: MailCategory, enabled: boolean, via: 'settings' | 'link', ip: string | null): Promise<boolean> {
   const col = MAIL_COLUMN[category];
   const r = await db
     .updateTable('users')
@@ -30,6 +30,7 @@ export async function setEmailPref(db: DB, userId: string, category: MailCategor
     .returning('id')
     .executeTakeFirst();
   if (r) await audit(db, { event: 'account.email_preferences', userId, ip, metadata: { category, enabled, via } });
+  return !!r;
 }
 
 /**
@@ -38,7 +39,8 @@ export async function setEmailPref(db: DB, userId: string, category: MailCategor
  * `List-Unsubscribe-Post` (RFC 8058: los clientes de correo envían `List-Unsubscribe=One-Click` en un
  * formulario, sin cabecera CSRF). Los emails de cuenta y seguridad no tienen baja.
  * B3: `POST /resubscribe` con el token solo vale durante 15 minutos después de una baja hecha con ese
- * mismo enlace (el «deshacer» de la página /baja); después, volver a activarlos exige iniciar sesión
+ * mismo enlace (el «deshacer» de la página /baja) y que de verdad los desactivó (N2: si ya estaban
+ * desactivados, p. ej. en Ajustes, la baja no abre ninguna ventana); después, volver a activarlos exige iniciar sesión
  * (Ajustes → Cuenta). Así quien solo tenga el enlace (un email reenviado) no puede reactivarlos cuando quiera.
  */
 export async function emailPublicRoutes(app: FastifyInstance): Promise<void> {
@@ -81,14 +83,19 @@ export async function emailPublicRoutes(app: FastifyInstance): Promise<void> {
           `Este enlace ya no sirve para volver a activar ${MAIL_CATEGORY_LABELS[t.category]}. Entra en tu cuenta y actívalos en Ajustes → Cuenta.`,
         );
       }
+      await setEmailPref(db, t.userId, t.category, true, 'link', req.ip);
     } else {
-      await db
-        .insertInto('email_link_unsubscribes')
-        .values({ user_id: t.userId, category: t.category })
-        .onConflict((oc) => oc.columns(['user_id', 'category']).doUpdateSet({ unsubscribed_at: sql<Date>`now()` }))
-        .execute();
+      // N2: la ventana para deshacer solo se abre si ESTA baja pasó la categoría de activa a inactiva.
+      // Una baja sobre una categoría ya desactivada no abre ni renueva ninguna ventana.
+      const changed = await setEmailPref(db, t.userId, t.category, false, 'link', req.ip);
+      if (changed) {
+        await db
+          .insertInto('email_link_unsubscribes')
+          .values({ user_id: t.userId, category: t.category })
+          .onConflict((oc) => oc.columns(['user_id', 'category']).doUpdateSet({ unsubscribed_at: sql<Date>`now()` }))
+          .execute();
+      }
     }
-    await setEmailPref(db, t.userId, t.category, enabled, 'link', req.ip);
     return { category: t.category, label: MAIL_CATEGORY_LABELS[t.category], enabled };
   };
   app.post('/unsubscribe', act(false));
