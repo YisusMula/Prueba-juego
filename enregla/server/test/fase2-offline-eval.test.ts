@@ -54,6 +54,29 @@ describe('H1 la cola web solo se envía con la sesión de su dueño', () => {
   });
 });
 
+describe('N4 la clave de idempotencia de la web va ligada al usuario', () => {
+  it('otro usuario del mismo local con la misma clave → 409; el mismo usuario sigue recibiendo 200', async () => {
+    const o = await setupOwner(ctx, 'n4@example.com');
+    const bea = await addMember(ctx, o.org.id, 'bea-n4@example.com', 'manager');
+    const fridge = await firstEquipment(ctx, o.org.id, 'camara');
+    const body = { type: 'temperatura', data: { equipmentId: fridge.id, value: 3.3 } };
+    const key = randomUUID();
+    const first = await bea.client.post(`${o.base}/records`, body, { 'idempotency-key': key });
+    expect(first.statusCode).toBe(201);
+    // El dueño copia la clave de Bea: no recibe el registro de Bea.
+    const stolen = await o.client.post(`${o.base}/records`, body, { 'idempotency-key': key });
+    expect(stolen.statusCode).toBe(409);
+    // Bea reintenta la suya: 200 con su registro.
+    const again = await bea.client.post(`${o.base}/records`, body, { 'idempotency-key': key });
+    expect(again.statusCode).toBe(200);
+    expect(json(again).record.id).toBe(json(first).record.id);
+    // Y si el dueño llega primero con la clave de Bea, Bea no recibe el del dueño.
+    const k2 = randomUUID();
+    expect((await o.client.post(`${o.base}/records`, body, { 'idempotency-key': k2 })).statusCode).toBe(201);
+    expect((await bea.client.post(`${o.base}/records`, body, { 'idempotency-key': k2 })).statusCode).toBe(409);
+  });
+});
+
 describe('H2 un registro sin conexión recibido otro día cuenta como «registrado después»', () => {
   it('tapa el hueco del día anterior, pero el cumplimiento y Hoy lo señalan', async () => {
     const o = await setupOwner(ctx, 'h2@example.com');
@@ -110,11 +133,11 @@ describe('H5 PIN cifrado con la clave pública del servidor y ligado al registro
     const ana = await createStaff(ctx, o.org.id, 'Ana', '1234');
     const kctx = json(await o.k('GET', '/api/kiosk/context'));
     expect(kctx.pinPublicKey).toMatch(/^[A-Za-z0-9+/=]{300,}$/);
+    const meta = { offline: true, clientRecordedAt: iso(clock.getTime() - min(5)), clientSentAt: iso(clock) };
     const payload = { staffId: ana.id, type: 'temperatura', data: { equipmentId: fridge.id, value: 3 } };
     const key = randomUUID();
-    const pinEncrypted = await encryptOfflinePin(kctx.pinPublicKey, '1234', key, payload);
+    const pinEncrypted = await encryptOfflinePin(kctx.pinPublicKey, '1234', key, { ...payload, clientRecordedAt: meta.clientRecordedAt });
     expect(pinEncrypted).not.toContain('1234');
-    const meta = { offline: true, clientRecordedAt: iso(clock.getTime() - min(5)), clientSentAt: iso(clock) };
     const ok = await o.k('POST', '/api/kiosk/records', { ...payload, pinEncrypted, ...meta }, { 'idempotency-key': key });
     expect(ok.statusCode).toBe(201);
     expect(json(ok).record).toMatchObject({ staff: { name: 'Ana' }, signatureUnverified: null });
@@ -124,9 +147,16 @@ describe('H5 PIN cifrado con la clave pública del servidor y ligado al registro
     expect(json(other).error.details[0].path).toBe('pinEncrypted');
     const other2 = await o.k('POST', '/api/kiosk/records', { ...payload, pinEncrypted, ...meta }, { 'idempotency-key': randomUUID() });
     expect(other2.statusCode).toBe(400);
+    // N2: con la misma clave y los mismos datos pero OTRA hora de anotación, el PIN cifrado tampoco firma.
+    const k3 = randomUUID();
+    const enc3 = await encryptOfflinePin(kctx.pinPublicKey, '1234', k3, { ...payload, clientRecordedAt: meta.clientRecordedAt });
+    const late = await o.k('POST', '/api/kiosk/records', { ...payload, pinEncrypted: enc3, ...meta, clientRecordedAt: iso(clock.getTime() - min(20 * 60)) }, { 'idempotency-key': k3 });
+    expect(late.statusCode).toBe(400);
+    expect(json(late).error.details[0].path).toBe('pinEncrypted');
+    expect((await o.k('POST', '/api/kiosk/records', { ...payload, pinEncrypted: enc3, ...meta }, { 'idempotency-key': k3 })).statusCode).toBe(201);
     // PIN incorrecto cifrado → sin firma, con la persona indicada aparte (I3).
     const k2 = randomUUID();
-    const wrong = await encryptOfflinePin(kctx.pinPublicKey, '9999', k2, payload);
+    const wrong = await encryptOfflinePin(kctx.pinPublicKey, '9999', k2, { ...payload, clientRecordedAt: meta.clientRecordedAt });
     const r = json(await o.k('POST', '/api/kiosk/records', { ...payload, pinEncrypted: wrong, ...meta }, { 'idempotency-key': k2 })).record;
     expect(r).toMatchObject({ staff: null, signatureUnverified: 'invalid_pin', claimedStaff: { id: ana.id, name: 'Ana' } });
     expect(r.signature).toBe('Firma no verificada al enviar');
@@ -157,6 +187,27 @@ describe('H6 / I3 registros sin firma: límite propio y alerta agrupada con la p
   });
 });
 
+describe('N3 reenvío de un registro sin firma ya creado con el límite agotado', () => {
+  it('el reenvío de uno ya creado recibe 200 (no 429) con el límite agotado', async () => {
+    const o = await withKiosk('n3@example.com');
+    const fridge = await firstEquipment(ctx, o.org.id, 'camara');
+    const marta = await createStaff(ctx, o.org.id, 'Marta Gil');
+    await ctx.deps.db.updateTable('staff').set({ active: false }).where('id', '=', marta.id).execute();
+    const meta = { offline: true, clientRecordedAt: iso(clock.getTime() - min(2)), clientSentAt: iso(clock) };
+    const body = { staffId: marta.id, type: 'temperatura', data: { equipmentId: fridge.id, value: 3 }, ...meta };
+    const first = randomUUID();
+    expect((await o.k('POST', '/api/kiosk/records', body, { 'idempotency-key': first })).statusCode).toBe(201);
+    for (let i = 1; i < 20; i++) expect((await o.k('POST', '/api/kiosk/records', body, { 'idempotency-key': randomUUID() })).statusCode).toBe(201);
+    // Límite agotado: uno nuevo → 429, pero la repetición del ya creado → 200 con el mismo registro.
+    expect((await o.k('POST', '/api/kiosk/records', body, { 'idempotency-key': randomUUID() })).statusCode).toBe(429);
+    const again = await o.k('POST', '/api/kiosk/records', { ...body, clientSentAt: iso(clock.getTime() + 1000) }, { 'idempotency-key': first });
+    expect(again.statusCode).toBe(200);
+    expect(again.headers['idempotent-replayed']).toBe('true');
+    const n = await ctx.deps.db.selectFrom('records').select('id').where('organization_id', '=', o.org.id).execute();
+    expect(n).toHaveLength(20);
+  });
+});
+
 describe('H5 configuración de la clave del PIN', () => {
   it('obligatoria y válida en producción; en desarrollo se genera', async () => {
     const { loadConfig } = await import('../src/config.js');
@@ -167,5 +218,10 @@ describe('H5 configuración de la clave del PIN', () => {
     const ok = loadConfig({ ...prod, KIOSK_PIN_PRIVATE_KEY: TEST_KIOSK_PIN_KEY.replace(/\n/g, '\\n') });
     expect(ok.kioskPinKeys.publicSpkiB64.length).toBeGreaterThan(300);
     expect(loadConfig({ NODE_ENV: 'development', DATABASE_URL: 'postgres://x:y@db/z' }).kioskPinKeys.private).toHaveLength(1);
+    // N5: con la clave anterior configurada, al arrancar se avisa de que hay que retirarla.
+    const { kioskPinPreviousWarning } = await import('../src/config.js');
+    expect(kioskPinPreviousWarning(ok.kioskPinKeys)).toBeNull();
+    const rotated = loadConfig({ ...prod, KIOSK_PIN_PRIVATE_KEY: TEST_KIOSK_PIN_KEY.replace(/\n/g, '\\n'), KIOSK_PIN_PRIVATE_KEY_PREVIOUS: TEST_KIOSK_PIN_KEY.replace(/\n/g, '\\n') });
+    expect(kioskPinPreviousWarning(rotated.kioskPinKeys)).toMatch(/KIOSK_PIN_PRIVATE_KEY_PREVIOUS.*Retírala/);
   });
 });

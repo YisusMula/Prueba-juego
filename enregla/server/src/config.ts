@@ -85,6 +85,13 @@ export interface RateLimitRule {
   windowSeconds: number;
 }
 
+/** N5: aviso al arrancar si sigue configurada la clave anterior del PIN (hay que retirarla tras la rotación). */
+export function kioskPinPreviousWarning(keys: KioskPinKeys): string | null {
+  return keys.private.length > 1
+    ? 'KIOSK_PIN_PRIVATE_KEY_PREVIOUS está configurada: se sigue aceptando el PIN cifrado con la clave anterior. Retírala cuando las tablets ya usen la clave nueva (docs/OPERACIONES.md, apartado 14).'
+    : null;
+}
+
 export interface KioskPinKeys {
   /** Clave privada vigente y, si la hay, la anterior (rotación). */
   private: KeyObject[];

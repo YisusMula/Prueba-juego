@@ -47,13 +47,18 @@ export interface QueueItem {
   dependsOn?: string;
   status: QueueStatus;
   attempts: number;
+  /**
+   * N1: se intentó enviar con conexión y la respuesta se perdió (o la cola ya lo intentó): puede que el
+   * servidor ya lo tenga. Solo se puede descartar lo que NUNCA salió de la tablet.
+   */
+  maybeDelivered?: boolean;
   error?: { code: string; message: string; status?: number };
   /** No reintentar antes de (ms epoch): límite de peticiones o error del servidor. */
   nextAttemptAt?: number;
   /** Respuesta del servidor al enviarlo. */
   record?: Pick<AppRecord, 'id' | 'effectiveAt' | 'createdAt' | 'alert' | 'signatureUnverified' | 'offline' | 'signature'>;
   sentAt?: string;
-  /** I1: descartado antes de enviarse (no llegó al servidor). Queda una línea en la lista. */
+  /** I1: descartado sin haberse intentado enviar (no salió de la tablet). Queda una línea en la lista. */
   discardedBy?: string | null;
   discardedAt?: string;
 }
@@ -64,7 +69,12 @@ export type EnqueueInput = Pick<QueueItem, 'type' | 'data' | 'staffId' | 'staffN
   /** Clave ya usada en un intento con conexión que falló por red (misma Idempotency-Key). */
   id?: string;
   recordedAt?: string;
+  /** N1: el alta con conexión se intentó y falló por red (la respuesta pudo perderse). */
+  maybeDelivered?: boolean;
 };
+
+/** N1: ¿pudo llegar ya al servidor? (hubo algún intento de envío). */
+export const mayHaveReachedServer = (i: Pick<QueueItem, 'attempts' | 'maybeDelivered'>) => !!i.maybeDelivered || i.attempts > 0;
 
 /** Envía un registro de la cola. Debe usar `item.id` como Idempotency-Key. */
 export type Sender = (item: QueueItem, meta: { offline: true; clientRecordedAt: string; clientSentAt: string }) => Promise<AppRecord>;
@@ -184,6 +194,7 @@ export class OfflineQueue {
       staffName: input.staffName,
       ...(input.pinEncrypted ? { pinEncrypted: input.pinEncrypted } : {}),
       ...(input.pinTyped ? { pinTyped: true } : {}),
+      ...(input.maybeDelivered ? { maybeDelivered: true } : {}),
       recordedAt: input.recordedAt ?? new Date().toISOString(),
       summary: input.summary,
       ...(start ? { dependsOn: start.id } : {}),
@@ -202,7 +213,7 @@ export class OfflineQueue {
   }
 
   /**
-   * Descarta EXPRESAMENTE un registro que no ha llegado al servidor (nunca se hace solo): queda una línea
+   * Descarta EXPRESAMENTE un registro que no ha salido de la tablet (nunca se hace solo; la pantalla no ofrece descartar lo que ya se intentó enviar: N1): queda una línea
    * «Descartado por … a las …» en la lista (sin datos ni PIN) hasta que se quiten los enviados.
    */
   async discard(id: string, by: string | null = null): Promise<void> {

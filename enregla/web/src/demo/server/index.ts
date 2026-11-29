@@ -79,9 +79,9 @@ export async function demoFetch(input: string, init: RequestInit = {}): Promise<
   let body = init.body;
   // H5: el PIN cifrado de la cola de la tablet se descifra aquí (la API simulada es síncrona).
   if (/^\/api\/kiosk\/records$/.test(input) && typeof body === 'string' && body.includes('"pinEncrypted"')) {
-    const b = JSON.parse(body) as { pinEncrypted?: string; pin?: string; staffId: string; type: string; data: unknown };
+    const b = JSON.parse(body) as { pinEncrypted?: string; pin?: string; staffId: string; type: string; data: unknown; clientRecordedAt?: string };
     const key = new Headers(init.headers).get('Idempotency-Key') ?? '';
-    const pin = b.pinEncrypted ? await demoDecryptPin(b.pinEncrypted, key, { staffId: b.staffId, type: b.type, data: b.data }) : null;
+    const pin = b.pinEncrypted ? await demoDecryptPin(b.pinEncrypted, key, { staffId: b.staffId, type: b.type, data: b.data, clientRecordedAt: b.clientRecordedAt ?? '' }) : null;
     if (pin === 'mismatch') {
       return toResponse({ status: 400, json: { error: { code: 'VALIDATION_ERROR', message: 'El PIN cifrado no corresponde a este registro', details: [{ path: 'pinEncrypted', message: 'El PIN cifrado no corresponde a este registro' }] } } });
     }

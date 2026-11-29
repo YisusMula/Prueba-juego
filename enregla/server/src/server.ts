@@ -1,4 +1,4 @@
-import { loadConfig, ConfigError } from './config.js';
+import { loadConfig, ConfigError, kioskPinPreviousWarning } from './config.js';
 import { createDeps } from './deps.js';
 import { buildApp } from './app.js';
 import { runMigrations } from './db/migrate.js';
@@ -38,6 +38,8 @@ if (refusal) {
   await app.close();
   process.exit(1);
 }
+const pinWarning = kioskPinPreviousWarning(config.kioskPinKeys);
+if (pinWarning) app.log.warn(pinWarning);
 if (!config.stripe) app.log.warn('Stripe no está configurado: los endpoints de facturación responderán 503.');
 else if (config.isProduction && config.stripe.secretKey.startsWith('sk_test_')) app.log.warn('Stripe está en modo test en producción.');
 

@@ -14,7 +14,7 @@ import { computeToday } from '../tasks/service.js';
 import { createRecord, parseOfflineMeta } from '../records/service.js';
 import type { UnverifiedSignature } from '../../db/types.js';
 import { customTemplateView, recordView } from '../views.js';
-import { idempotencyKey, withIdempotency } from '../records/idempotency.js';
+import { findIdempotentReplay, idempotencyKey, withIdempotency } from '../records/idempotency.js';
 
 /** R7: duración de los bloqueos sucesivos de un PIN (el último, hasta config.pinLockMinutes). */
 export const PIN_LOCK_STEPS_SECONDS = [60, 300] as const;
@@ -190,7 +190,7 @@ export async function kioskRoutes(app: FastifyInstance): Promise<void> {
     let pin = body.pin ?? null;
     if (body.pinEncrypted) {
       if (!offline || !key) throw new AppError(400, 'VALIDATION_ERROR', 'El PIN cifrado solo se admite desde la cola sin conexión, con Idempotency-Key', [{ path: 'pinEncrypted', message: 'Solo desde la cola sin conexión' }]);
-      pin = await decryptOfflinePin(body.pinEncrypted, key, { staffId: body.staffId, type: body.type, data: body.data });
+      pin = await decryptOfflinePin(body.pinEncrypted, key, { staffId: body.staffId, type: body.type, data: body.data, clientRecordedAt: offline.recordedAt.toISOString() });
     }
     /**
      * Sin conexión la tablet no puede comprobar el PIN: lo verifica el servidor al sincronizar, con los
@@ -220,9 +220,12 @@ export async function kioskRoutes(app: FastifyInstance): Promise<void> {
       }
     }
 
+    // El PIN (en claro o cifrado) no forma parte de la huella: un reintento con el mismo registro es la misma petición.
+    const { pin: _pin, pinEncrypted: _pe, ...payload } = body;
     // H6: límite propio de registros que acaban SIN firma (contra quien llene el local de registros
     // basura con PIN erróneos). Lo que lo supere se queda en la cola de la tablet con el motivo.
-    if (unverified) {
+    // N3: la repetición de un registro sin firma YA creado no es un registro nuevo: no cuenta ni se rechaza.
+    if (unverified && !(await findIdempotentReplay(db, { orgId: ctx.org.id, key, scope: 'kiosk', payload }))) {
       const u = await rateLimiter.hit(`unverified:device:${ctx.deviceId}`, config.rateLimits.unverifiedDevice);
       if (!u.allowed) {
         throw new AppError(
@@ -235,8 +238,6 @@ export async function kioskRoutes(app: FastifyInstance): Promise<void> {
       }
     }
     await enforce(rateLimiter, `records:device:${ctx.deviceId}`, config.rateLimits.recordCreateDevice, 'Demasiados registros seguidos desde este dispositivo. Espera un minuto.');
-    // El PIN (en claro o cifrado) no forma parte de la huella: un reintento con el mismo registro es la misma petición.
-    const { pin: _pin, pinEncrypted: _pe, ...payload } = body;
     const { record, replayed } = await withIdempotency(db, { orgId: ctx.org.id, key, scope: 'kiosk', payload }, (tx) =>
       createRecord(
         tx,
@@ -265,7 +266,7 @@ export async function kioskRoutes(app: FastifyInstance): Promise<void> {
    * descifrar (p. ej. clave rotada sin conservar la anterior), devuelve null: el registro llega sin firma
    * («sin PIN o PIN ilegible»). Si se descifra pero no corresponde a este registro → 400.
    */
-  async function decryptOfflinePin(enc: string, key: string, payload: { staffId: string; type: string; data: unknown }): Promise<string | null> {
+  async function decryptOfflinePin(enc: string, key: string, payload: S.OfflinePinPayload): Promise<string | null> {
     let plain: string | null = null;
     for (const k of config.kioskPinKeys.private) {
       try {

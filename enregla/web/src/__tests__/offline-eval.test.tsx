@@ -91,12 +91,15 @@ describe('H5 PIN cifrado en la cola', () => {
   it('se cifra con la clave pública (no se puede leer), va ligado al registro y se borra en error, al descartar y al desvincular', async () => {
     const kp = await crypto.subtle.generateKey({ name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['encrypt', 'decrypt']);
     const spki = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))));
-    const payload = { staffId: 's1', type: 'temperatura', data: { equipmentId: 'e1', value: 3 } };
+    const payload = { staffId: 's1', type: 'temperatura', data: { equipmentId: 'e1', value: 3 }, clientRecordedAt: '2026-11-10T09:00:00.000Z' };
     const enc = await encryptOfflinePin(spki, '1234', 'k-1', payload);
     expect(enc).not.toContain('1234');
     const plain = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, kp.privateKey, Uint8Array.from(atob(enc), (c) => c.charCodeAt(0)))));
     expect(plain).toEqual({ v: 1, pin: '1234', h: await offlinePinBinding('k-1', payload) });
     expect(await offlinePinBinding('k-1', { ...payload, data: { equipmentId: 'e1', value: 9 } })).not.toBe(plain.h);
+    // N2: otra hora de anotación = otra huella; la misma hora en otro formato (ISO) = la misma.
+    expect(await offlinePinBinding('k-1', { ...payload, clientRecordedAt: '2026-11-09T13:00:00.000Z' })).not.toBe(plain.h);
+    expect(await offlinePinBinding('k-1', { ...payload, clientRecordedAt: '2026-11-10T10:00:00+01:00' })).toBe(plain.h);
     // En la cola, solo cifrado; fuera al pasar a error definitivo.
     const q = new OfflineQueue('kiosk:o1', Promise.resolve(kv));
     const a = await q.enqueue({ ...temp(3), pinEncrypted: enc, pinTyped: true });
@@ -123,6 +126,26 @@ describe('I1 descartar lo recién anotado (aún no enviado)', () => {
     await q.discard(it1.id, 'Marta Gil');
     render(<PendingList items={q.list()} tz="Europe/Madrid" online={false} onRetry={() => undefined} onDiscard={() => undefined} onClearSent={() => undefined} />);
     expect(screen.getByTestId('offline-list')).toHaveTextContent(/Descartado por Marta Gil a las \d\d:\d\d: no se ha enviado/);
+  });
+});
+
+describe('N1 no se descarta lo que ya se intentó enviar', () => {
+  it('un alta con conexión cuya respuesta se perdió, o ya reintentada, no se puede descartar', async () => {
+    const q = new OfflineQueue('kiosk:o1', Promise.resolve(kv));
+    const lost = await q.enqueue({ ...temp(41), maybeDelivered: true });
+    expect(canDiscardQueued(lost, 's1')).toBe(false);
+    render(<PendingList items={q.list()} tz="Europe/Madrid" online={false} onRetry={() => undefined} onDiscard={() => undefined} onClearSent={() => undefined} canDiscard={(i) => canDiscardQueued(i, 's1')} />);
+    expect(screen.getByTestId('queue-maybe-delivered')).toHaveTextContent('Puede que ya haya llegado: si está mal, pide a un encargado que lo corrija desde la web.');
+    expect(screen.queryByRole('button', { name: 'Descartar' })).toBeNull();
+    // Reintentada por la cola (red caída a mitad): tampoco.
+    const q2 = new OfflineQueue('kiosk:o2', Promise.resolve(kv));
+    const retried = await q2.enqueue(temp(42));
+    await q2.flush(async () => {
+      throw new ApiError(0, 'NETWORK_ERROR', 'sin red');
+    });
+    const after = q2.list().find((i) => i.id === retried.id)!;
+    expect(after.status).toBe('queued');
+    expect(canDiscardQueued(after, 's1')).toBe(false);
   });
 });
 

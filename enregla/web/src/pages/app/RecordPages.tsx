@@ -130,7 +130,7 @@ export function RegisterTypePage() {
     const key = keys.keyFor(body);
     const recordedAt = new Date().toISOString();
     // 2C: sin conexión (o si falla por red), a la cola del dispositivo con la misma clave y la hora de ahora.
-    const toQueue = async () => {
+    const toQueue = async (maybeDelivered = false) => {
       if (!queue) throw new Error('Sin sesión');
       try {
         const item = await queue.enqueue({
@@ -140,6 +140,7 @@ export function RegisterTypePage() {
           data: data as Record<string, unknown>,
           staffId: staffId || null,
           staffName: ctx?.staff.find((x) => x.id === staffId)?.name ?? null,
+          ...(maybeDelivered ? { maybeDelivered: true } : {}),
           summary: queueSummary(type, data as Record<string, unknown>, ctx),
         });
         keys.reset();
@@ -162,7 +163,7 @@ export function RegisterTypePage() {
       setSaved(record);
       window.scrollTo({ top: 0 });
     } catch (err) {
-      if (isNetworkFailure(err) && queue) await toQueue();
+      if (isNetworkFailure(err) && queue) await toQueue(true);
       else setServerError(err);
     } finally {
       setSaving(false);

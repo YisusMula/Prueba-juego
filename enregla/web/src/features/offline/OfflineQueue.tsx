@@ -15,7 +15,7 @@ import { isOnline } from '@/hooks/useOnline';
 import { cn } from '@/lib/cn';
 import { formatDateTime, formatTemp, formatTime, localDateIn, plural } from '@/lib/format';
 import { platform } from '@/lib/platform';
-import { QUEUE_STATUS_LABELS, type FlushResult, type OfflineQueue, type QueueItem, type Sender } from '@/lib/offlineQueue';
+import { QUEUE_STATUS_LABELS, mayHaveReachedServer, type FlushResult, type OfflineQueue, type QueueItem, type Sender } from '@/lib/offlineQueue';
 
 const EMPTY: QueueItem[] = [];
 
@@ -322,10 +322,10 @@ function StatusChip({ item, tz }: { item: QueueItem; tz: string }) {
   );
 }
 
-/** I1: un registro en cola, aún sin enviar, anotado hace menos de 2 minutos por esta persona: se puede descartar. */
+/** I1: un registro en cola, que NUNCA se intentó enviar (N1), anotado hace menos de 2 minutos por esta persona: se puede descartar. */
 export const DISCARD_QUEUED_MS = 2 * 60_000;
 export const canDiscardQueued = (i: QueueItem, staffId: string | null | undefined, now = Date.now()) =>
-  i.status === 'queued' && !!staffId && i.staffId === staffId && now - Date.parse(i.recordedAt) <= DISCARD_QUEUED_MS;
+  i.status === 'queued' && !mayHaveReachedServer(i) && !!staffId && i.staffId === staffId && now - Date.parse(i.recordedAt) <= DISCARD_QUEUED_MS;
 
 /** Lista de pendientes con su estado. Lo que no se pudo enviar se queda con el motivo. */
 export function PendingList({
@@ -436,6 +436,11 @@ export function PendingList({
                 </p>
               ) : null}
             </div>
+            {i.status === 'queued' && canDiscard && mayHaveReachedServer(i) ? (
+              <p className="text-sm font-semibold text-ink-muted" data-testid="queue-maybe-delivered">
+                Puede que ya haya llegado: si está mal, pide a un encargado que lo corrija desde la web.
+              </p>
+            ) : null}
             {i.status === 'error' || canDiscard?.(i) ? (
               <div className="flex flex-wrap gap-2">
                 {i.status === 'error' ? (
@@ -462,8 +467,8 @@ export function PendingList({
         confirmLabel="Descartar"
       >
         <p>
-          «{discarding?.summary}», anotado {discarding ? formatDateTime(discarding.recordedAt, tz) : ''}, <strong>no llegará nunca</strong> al servidor (aún no se ha enviado, así que no se borra
-          ningún registro). En la lista quedará «Descartado». {discarding?.status === 'queued' ? 'Si era un error, vuelve a anotarlo bien.' : 'Hazlo solo si ya lo has registrado de otra forma o el dato no sirve.'}
+          «{discarding?.summary}», anotado {discarding ? formatDateTime(discarding.recordedAt, tz) : ''}, <strong>no llegará nunca</strong> al servidor. Este registro no ha salido de la tablet: no se
+          borra ningún registro del servidor. En la lista quedará «Descartado». {discarding?.status === 'queued' ? 'Si era un error, vuelve a anotarlo bien.' : 'Hazlo solo si ya lo has registrado de otra forma o el dato no sirve.'}
         </p>
       </ConfirmDialog>
     </div>

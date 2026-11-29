@@ -91,11 +91,12 @@ export async function recordRoutes(app: FastifyInstance): Promise<void> {
     // 2C: registro enviado desde la cola sin conexión (hora del dispositivo). No entra en la huella de
     // idempotencia: la hora de envío cambia en cada reintento.
     const offline = parseOfflineMeta(req.body);
+    // N4: la huella incluye el usuario de la sesión: la misma clave con OTRO usuario del local → 409.
     // H1: un envío de la cola web lleva su dueño; con la sesión de otra persona no se guarda nada.
     queueOwnerMatches(req, auth.user.id);
     const key = idempotencyKey(req);
     await limitCreate(auth.user.id, ctx.org.id);
-    const { record, replayed } = await withIdempotency(db, { orgId: ctx.org.id, key, scope: 'records', payload: body }, (tx) =>
+    const { record, replayed } = await withIdempotency(db, { orgId: ctx.org.id, key, scope: `records:user:${auth.user.id}`, payload: body }, (tx) =>
       createRecord(
         tx,
         ctx.org,

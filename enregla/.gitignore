@@ -20,6 +20,8 @@ deploy/secrets/*
 **/owner.env*
 **/backup.env*
 **/app-db.env*
+**/kiosk-pin.env*
+!**/kiosk-pin.env*.example
 **/*.env.bak
 **/*.env.orig
 **/*.env~

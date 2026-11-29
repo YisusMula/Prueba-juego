@@ -3,7 +3,7 @@
  * PIN de la cola sin conexión con la pública; demoFetch lo descifra antes de pasar la petición a la API
  * simulada (que es síncrona) y comprueba que esté ligado a ese registro, como el servidor.
  */
-import { offlinePinBinding } from '@shared/schemas';
+import { offlinePinBinding, type OfflinePinPayload } from '@shared/schemas';
 
 let publicB64: string | null = null;
 let privateKey: CryptoKey | null = null;
@@ -26,7 +26,7 @@ export const demoPinKeyReady: Promise<void> = (async () => {
 export const demoPinPublicKey = () => publicB64;
 
 /** Descifra el PIN: `null` si no se puede (llegará sin firma); 'mismatch' si no corresponde a este registro. */
-export async function demoDecryptPin(enc: string, key: string, payload: { staffId: string; type: string; data: unknown }): Promise<string | null | 'mismatch'> {
+export async function demoDecryptPin(enc: string, key: string, payload: OfflinePinPayload): Promise<string | null | 'mismatch'> {
   if (!privateKey) return null;
   try {
     const plain = new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, Uint8Array.from(atob(enc), (c) => c.charCodeAt(0))));

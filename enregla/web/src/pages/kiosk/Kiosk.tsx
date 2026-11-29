@@ -355,28 +355,31 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
    * 2C: sin conexión (o si el envío falla por red o tiempo de espera) el registro se guarda en la tablet
    * con su clave de idempotencia y la hora del dispositivo, y se envía solo al volver la conexión.
    */
-  const enqueue = async (pending: Pending, who: Person, id?: string, recordedAt?: string) => {
+  const enqueue = async (pending: Pending, who: Person, id?: string, recordedAt?: string, maybeDelivered = false) => {
     if (!queue) return;
+    // N2: la hora de anotación liga el PIN cifrado al registro; es la misma que se guarda en la cola.
+    const at = recordedAt ?? new Date().toISOString();
     try {
       // H5: el PIN tecleado sin conexión se guarda CIFRADO con la clave pública del servidor y ligado a
       // este registro (clave y datos): la tablet no puede leerlo ni sirve para firmar otro.
       let pinEncrypted: string | undefined;
       if (who.pin && ctx?.pinPublicKey && id) {
         try {
-          pinEncrypted = await encryptOfflinePin(ctx.pinPublicKey, who.pin, id, { staffId: who.id, type: pending.type, data: pending.data });
+          pinEncrypted = await encryptOfflinePin(ctx.pinPublicKey, who.pin, id, { staffId: who.id, type: pending.type, data: pending.data, clientRecordedAt: at });
         } catch {
           pinEncrypted = undefined;
         }
       }
       const item = await queue.enqueue({
         id,
-        recordedAt,
+        recordedAt: at,
         type: pending.type,
         data: pending.data as Record<string, unknown>,
         staffId: who.id,
         staffName: who.name,
         pinEncrypted,
         pinTyped: !!who.pin,
+        ...(maybeDelivered ? { maybeDelivered: true } : {}),
         summary: queueSummary(pending.type, pending.data as Record<string, unknown>, formCtx),
       });
       keys.reset();
@@ -409,7 +412,7 @@ function KioskApp({ token, onRevoked, onUnpair, onExit }: { token: string; onRev
     } catch (err) {
       if (isNetworkFailure(err)) {
         // Sin respuesta: a la cola con la MISMA clave (si llegó al servidor, no se duplica).
-        await enqueue(pending, who, key, recordedAt);
+        await enqueue(pending, who, key, recordedAt, true);
         return;
       }
       if (isApiError(err)) {

@@ -500,3 +500,38 @@ test('H4: sin almacenamiento en el dispositivo no se promete el guardado; M4: se
   await shot(t.k, 'tablet-servidor-500');
   await t.tablet.close();
 });
+
+test('N1: un alta con conexión cuya respuesta se perdió no se puede descartar (llegó al servidor); lo guardado sin conexión sí', async ({ browser, page }) => {
+  test.setTimeout(120_000);
+  const { id } = await demoOrg(page);
+  const t = await openTablet(page, browser, id, `Tablet N1 ${Date.now()}`);
+  const k = t.k;
+  // La petición llega al servidor, pero la respuesta se pierde y la tablet se queda sin red.
+  await k.route('**/api/kiosk/records', async (r) => {
+    if (r.request().method() !== 'POST') return r.continue();
+    await r.fetch();
+    await t.tablet.setOffline(true);
+    await r.abort('internetdisconnected');
+  });
+  await kioskTemp(k, /Luis Pérez/, /Cámara de verduras/, '2,9');
+  await expect(k.getByTestId('kiosk-queued')).toBeVisible({ timeout: 20_000 });
+  // En la base ya está el registro (la clave coincide con la de la cola).
+  await expect.poll(async () => (await deviceRows(t.deviceId)).length).toBe(1);
+  await k.getByRole('button', { name: /registros sin enviar/i }).first().click();
+  await expect(k.getByTestId('queue-maybe-delivered')).toContainText('Puede que ya haya llegado: si está mal, pide a un encargado que lo corrija desde la web.');
+  await expect(k.getByRole('button', { name: 'Descartar' })).toHaveCount(0);
+  // Al volver la red llega como repetición: sigue habiendo un solo registro.
+  await k.unroute('**/api/kiosk/records');
+  await t.tablet.setOffline(false);
+  await expect(k.getByTestId('offline-list')).toContainText(/Enviado/, { timeout: 30_000 });
+  expect(await deviceRows(t.deviceId)).toHaveLength(1);
+  // Lo guardado directamente sin conexión (nunca se intentó enviar) sí se puede descartar, con el texto verdadero.
+  await home(k);
+  await t.tablet.setOffline(true);
+  await kioskTemp(k, /Luis Pérez/, /Cámara de verduras/, '3,1');
+  await expect(k.getByTestId('kiosk-queued')).toBeVisible({ timeout: 20_000 });
+  await k.getByRole('button', { name: /registros sin enviar/i }).first().click();
+  await k.getByRole('button', { name: 'Descartar' }).first().click();
+  await expect(k.getByRole('dialog')).toContainText('Este registro no ha salido de la tablet');
+  await t.tablet.close();
+});

@@ -39,6 +39,21 @@ export function requestHash(scope: string, payload: unknown): string {
 }
 
 /**
+ * N3: ¿ya existe el registro de esta misma petición (misma clave y misma huella)? Lectura sin efectos:
+ * null si la clave es nueva, está en curso o se usó con otra petición (eso lo resuelve `withIdempotency`).
+ */
+export async function findIdempotentReplay(db: DB, opts: { orgId: string; key: string | null; scope: string; payload: unknown }): Promise<boolean> {
+  if (!opts.key) return false;
+  const prev = await db
+    .selectFrom('idempotency_keys')
+    .select(['request_hash', 'record_id'])
+    .where('organization_id', '=', opts.orgId)
+    .where('key', '=', opts.key)
+    .executeTakeFirst();
+  return !!prev && !!prev.record_id && prev.request_hash === requestHash(opts.scope, opts.payload);
+}
+
+/**
  * Crea un registro como mucho una vez por (organización, clave). Repetir la petición con la misma
  * clave y el mismo cuerpo devuelve el registro ya creado (`replayed: true`), también con peticiones
  * simultáneas: la segunda espera en el índice único a que la primera confirme. La misma clave con

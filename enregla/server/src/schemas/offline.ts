@@ -151,18 +151,29 @@ const b64 = (b: ArrayBuffer) => {
 };
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
-/** Lo que liga el PIN cifrado a UN registro: su clave de idempotencia y su contenido (persona, tipo y datos). */
-export async function offlinePinBinding(idempotencyKey: string, payload: { staffId: string; type: string; data: unknown }): Promise<string> {
-  const text = `${idempotencyKey.toLowerCase()}\n${canonicalJson({ staffId: payload.staffId, type: payload.type, data: payload.data })}`;
+/** Lo que liga el PIN cifrado a UN registro (N2: incluida la hora del dispositivo al anotarlo). */
+export interface OfflinePinPayload {
+  staffId: string;
+  type: string;
+  data: unknown;
+  /** Hora del dispositivo al anotarlo (`clientRecordedAt`); se normaliza a ISO UTC. */
+  clientRecordedAt: string;
+}
+
+/** Lo que liga el PIN cifrado a UN registro: su clave de idempotencia, su contenido (persona, tipo y datos) y su hora de anotación. */
+export async function offlinePinBinding(idempotencyKey: string, payload: OfflinePinPayload): Promise<string> {
+  const at = new Date(payload.clientRecordedAt).getTime();
+  const recordedAt = Number.isNaN(at) ? payload.clientRecordedAt : new Date(at).toISOString();
+  const text = `${idempotencyKey.toLowerCase()}\n${canonicalJson({ staffId: payload.staffId, type: payload.type, data: payload.data, clientRecordedAt: recordedAt })}`;
   return hex(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
 }
 
 /**
  * Cifra el PIN tecleado sin conexión con la clave pública del servidor (la tablet no puede leerlo
  * después) y lo liga a ESE registro: el servidor solo lo acepta con la misma clave de idempotencia y
- * los mismos datos.
+ * los mismos datos y la misma hora de anotación.
  */
-export async function encryptOfflinePin(publicSpkiB64: string, pin: string, idempotencyKey: string, payload: { staffId: string; type: string; data: unknown }): Promise<string> {
+export async function encryptOfflinePin(publicSpkiB64: string, pin: string, idempotencyKey: string, payload: OfflinePinPayload): Promise<string> {
   const key = await globalThis.crypto.subtle.importKey('spki', unb64(publicSpkiB64), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
   const plain = JSON.stringify({ v: 1, pin, h: await offlinePinBinding(idempotencyKey, payload) });
   return b64(await globalThis.crypto.subtle.encrypt({ name: 'RSA-OAEP' }, key, new TextEncoder().encode(plain)));

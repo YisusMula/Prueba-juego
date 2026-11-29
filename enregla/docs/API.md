@@ -173,7 +173,7 @@ Cómo usarla en el cliente:
    - Un error (400/402/404/429…) **no consume** la clave: corrige y reintenta con la misma o con otra.
 4. Tras un éxito, descarta la clave. Nueva acción del usuario = nueva clave.
 
-Las claves son únicas **por local** y se conservan **7 días**; en el kiosko el PIN no forma parte de la comparación del cuerpo, ni (2C) los campos de la cola sin conexión `offline`, `clientRecordedAt` y `clientSentAt` (§27). Sin cabecera, el comportamiento es el de siempre (cada petición crea un registro).
+Las claves son únicas **por local** (en las altas desde la web, además, ligadas al usuario: §28.7) y se conservan **7 días**; en el kiosko el PIN no forma parte de la comparación del cuerpo, ni (2C) los campos de la cola sin conexión `offline`, `clientRecordedAt` y `clientSentAt` (§27). Sin cabecera, el comportamiento es el de siempre (cada petición crea un registro).
 
 ---
 
@@ -1128,14 +1128,19 @@ Un registro `offline` cuya recepción (`createdAt`) cae en un día local posteri
 Si la hora observada del cierre es anterior al inicio, la base de datos lo marca `offline.status = 'inconsistent'` (fecha del hecho = recepción) y la API mide la duración **hasta la recepción**: `data.observedBeforeStart: true`, `endedAt = createdAt`, `minutes`, `overTime` y la acción correctora obligatoria si pasa del tiempo máximo. El PDF lo dice en Notas.
 
 ### 28.4 PIN cifrado en la cola de la tablet (H5)
-- `GET /api/kiosk/context` devuelve **`pinPublicKey`** (SPKI DER en base64, RSA). La tablet cifra el PIN tecleado sin conexión con RSA-OAEP (SHA-256) junto con una huella que lo liga al registro: `encryptOfflinePin(pinPublicKey, pin, idempotencyKey, { staffId, type, data })` (`schemas`). En la cola solo se guarda cifrado.
+- `GET /api/kiosk/context` devuelve **`pinPublicKey`** (SPKI DER en base64, RSA). La tablet cifra el PIN tecleado sin conexión con RSA-OAEP (SHA-256) junto con una huella que lo liga al registro: `encryptOfflinePin(pinPublicKey, pin, idempotencyKey, { staffId, type, data, clientRecordedAt })` (`schemas`). La huella incluye la hora de anotación (`clientRecordedAt`, normalizada a ISO UTC): el PIN cifrado solo firma ESE registro con ESA hora (N2); un cifrado hecho antes de este cambio no coincide y se rechaza con 400. En la cola solo se guarda cifrado.
 - `POST /api/kiosk/records` acepta **`pinEncrypted`** (solo con `offline: true` e `Idempotency-Key`; si no → 400). El servidor lo descifra (clave vigente o la anterior); si no corresponde a esa clave y esos datos → **400** (`path: pinEncrypted`); si no se puede descifrar → el registro llega sin firma (`signatureUnverified: 'pin_required'`, «sin PIN o PIN ilegible»). `pinEncrypted` no entra en la huella de idempotencia.
 - La tablet borra el PIN cifrado al enviar, al pasar a error definitivo, al descartar y al desvincular o revocar la tablet.
 
 ### 28.5 Registros sin firma (H6, I3)
 - Límite propio: **20 registros por hora y tablet** que acaben sin firma → **429 `UNVERIFIED_LIMIT`** (con `Retry-After`). En la cola queda como error visible con el motivo (no bloquea al resto).
+- **N3.** El límite solo cuenta registros **nuevos**: el reenvío (misma clave y mismo cuerpo) de un registro sin firma que YA se creó no se cuenta ni se rechaza: responde **200** con `Idempotent-Replayed: true`, también con el límite agotado. Un PIN erróneo sigue contando como intento fallido de PIN aunque el límite rechace el registro: no se devuelve el intento, porque con el límite agotado un PIN correcto sí entra y devolverlo permitiría probar PIN sin freno.
 - La tablet guarda aparte a quién eligió: `Record.claimedStaff: { id, name } | null` (columnas `unverified_claimed_staff_id/_name`, el nombre lo pone la base de datos; solo en registros sin firma; **nunca** es el firmante: `staff` y `user` siguen a `null` y `signature` es «Firma no verificada al enviar»). En el PDF: «persona indicada en la tablet, sin verificar: …».
 - Hoy agrupa las alertas `firma_no_verificada` en **una** con `count` y `records: { recordId, createdAt, message }[]` (máx. 50), p. ej. «Cámara 1: 3 °C a las 19:14 del 28/11/2026 · decía ser Marta Gil (PIN incorrecto)».
 
 ### 28.6 Textos
 `signature` de un registro sin firma: «Firma no verificada al enviar» (antes «al sincronizar»). Etiqueta del motivo `pin_required`: «sin PIN o PIN ilegible». `offlineBadge` dice «fuera de plazo (anotado hace más de N h)».
+
+### 28.7 Idempotencia de las altas desde la web ligada al usuario (N4)
+`POST /api/orgs/{orgId}/records` incluye el **usuario de la sesión** en la huella de idempotencia: la misma `Idempotency-Key` con otro usuario del mismo local responde **409 `CONFLICT`** (igual que con otro cuerpo) y no devuelve el registro ajeno. Para el mismo usuario nada cambia (200 repetido). Sin migración: la huella no se guarda con el usuario, solo cambia lo que se calcula; una clave de un alta anterior a este cambio que se reenvíe después recibe 409 (la cola web lo deja en error y la persona vuelve a anotarlo). Las correcciones (`/amendments`) no cambian.
+
